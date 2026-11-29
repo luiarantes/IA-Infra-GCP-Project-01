@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-28
+
 ### Security
 - **observability**: Isolamento dos serviços OpenObserve, Grafana OSS e Pyroscope como `ClusterIP` no namespace `observability`, remoção do login anônimo com perfil `Admin` no Grafana e provisão dinâmica de credenciais via Kubernetes Secrets (`openobserve-credentials` e `grafana-credentials`), eliminando senhas estáticas em manifestos, workflows, Control Panel e documentação.
 - **chaos-mesh**: Configuração segura do Chaos Mesh Dashboard no GKE como `ClusterIP` com `dashboard.securityMode=true` (mantendo `NodePort` restrito a `localhost` no cluster Kind).
