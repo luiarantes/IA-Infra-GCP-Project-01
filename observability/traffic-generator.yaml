@@ -17,8 +17,13 @@ spec:
     spec:
       containers:
         - name: k6
-          image: grafana/k6:latest
+          image: grafana/k6:0.54.0
           command: ["k6", "run", "/scripts/traffic-generator.js"]
+          env:
+            - name: GATEWAY_URL
+              value: "http://gateway.apps:8080"
+            - name: BUSCACEP_URL
+              value: "http://buscacep-api.apps:80"
           volumeMounts:
             - name: script-volume
               mountPath: /scripts

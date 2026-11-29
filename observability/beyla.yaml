@@ -38,6 +38,8 @@ data:
   beyla-config.yml: |
     otel_traces_export:
       endpoint: "http://otel-collector.observability:4318"
+    otel_metrics_export:
+      endpoint: "http://otel-collector.observability:4318"
     routes:
       ignored_patterns:
         - /health

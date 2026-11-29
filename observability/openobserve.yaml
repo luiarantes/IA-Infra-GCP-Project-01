@@ -71,7 +71,7 @@ metadata:
   name: openobserve
   namespace: observability
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: openobserve
   ports:

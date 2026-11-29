@@ -34,7 +34,7 @@ data:
             spanEndTimeShift: "5m"
             tags: ["service.name"]
           serviceMap:
-            datasourceUid: prometheus
+            datasourceUid: openobserve
           nodeGraph:
             enabled: true
 
@@ -44,9 +44,9 @@ data:
         access: proxy
         url: http://openobserve.observability:5080/api/default/prometheus
         basicAuth: true
-        basicAuthUser: admin@example.com
+        basicAuthUser: $__env{OPENOBSERVE_USER}
         secureJsonData:
-          basicAuthPassword: ComplexPassword123#
+          basicAuthPassword: $__env{OPENOBSERVE_PASSWORD}
         jsonData:
           httpMethod: POST
 
@@ -78,13 +78,27 @@ spec:
           image: grafana/grafana:11.2.0
           env:
             - name: GF_SECURITY_ADMIN_USER
-              value: "admin"
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-credentials
+                  key: admin_user
             - name: GF_SECURITY_ADMIN_PASSWORD
-              value: "admin"
+              valueFrom:
+                secretKeyRef:
+                  name: grafana-credentials
+                  key: admin_password
+            - name: OPENOBSERVE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: openobserve-credentials
+                  key: root_user_email
+            - name: OPENOBSERVE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: openobserve-credentials
+                  key: root_user_password
             - name: GF_AUTH_ANONYMOUS_ENABLED
-              value: "true"
-            - name: GF_AUTH_ANONYMOUS_ORG_ROLE
-              value: "Admin"
+              value: "false"
             - name: GF_USERS_ALLOW_SIGN_UP
               value: "false"
           ports:
@@ -124,7 +138,7 @@ metadata:
   labels:
     app: grafana
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: grafana
   ports:

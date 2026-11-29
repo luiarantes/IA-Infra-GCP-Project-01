@@ -46,6 +46,24 @@ data:
           bucket_name: ${PROJECT_ID}-tempo-traces
         wal:
           path: /tmp/tempo/wal
+
+    metrics_generator:
+      registry:
+        external_labels:
+          source: tempo
+      storage:
+        path: /tmp/tempo/generator/wal
+        remote_write:
+          - url: http://openobserve.observability:5080/api/default/prometheus/api/v1/write
+            send_exemplars: true
+            basic_auth:
+              username: ${OPENOBSERVE_USER}
+              password: ${OPENOBSERVE_PASSWORD}
+
+    overrides:
+      defaults:
+        metrics_generator:
+          processors: [service-graphs, span-metrics]
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -68,7 +86,18 @@ spec:
       containers:
         - name: tempo
           image: grafana/tempo:2.6.0
-          args: ["-config.file=/etc/tempo/tempo.yaml"]
+          args: ["-config.file=/etc/tempo/tempo.yaml", "-config.expand-env=true"]
+          env:
+            - name: OPENOBSERVE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: openobserve-credentials
+                  key: root_user_email
+            - name: OPENOBSERVE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: openobserve-credentials
+                  key: root_user_password
           ports:
             - name: http-query
               containerPort: 3200
