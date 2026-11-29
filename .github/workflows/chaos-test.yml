@@ -65,6 +65,20 @@ jobs:
       # -----------------------------------------------------------------------
       # FLUXO A: Chaos Mesh (Motor Oficial CNCF / GKE Standard)
       # -----------------------------------------------------------------------
+      - name: Validar combinação engine x cenário
+        env:
+          ENGINE: ${{ inputs.engine }}
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          if [ "${ENGINE}" = "chaos-mesh" ] && { [ "${SCENARIO}" = "kill-gateway" ] || [ "${SCENARIO}" = "kill-worker-mid-message" ]; }; then
+            echo "❌ Erro: o cenário '${SCENARIO}' pertence ao engine 'chaos-toolkit'. Selecione engine=chaos-toolkit."
+            exit 1
+          fi
+          if [ "${ENGINE}" = "chaos-toolkit" ] && [ "${SCENARIO}" != "random" ] && [ "${SCENARIO}" != "kill-gateway" ] && [ "${SCENARIO}" != "kill-worker-mid-message" ]; then
+            echo "❌ Erro: o cenário '${SCENARIO}' pertence ao engine 'chaos-mesh'. Selecione engine=chaos-mesh."
+            exit 1
+          fi
+
       - name: Verificar / Instalar Chaos Mesh via Helm
         if: inputs.engine == 'chaos-mesh' && inputs.scenario != 'clean'
         run: |
@@ -78,11 +92,14 @@ jobs:
 
       - name: Executar Injetor de Caos (Chaos Randomizer)
         if: inputs.engine == 'chaos-mesh' && inputs.scenario != 'clean'
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          DURATION: ${{ inputs.duration }}
         run: |
           python3 chaos-test/chaos_randomizer.py \
-            --scenario "${{ inputs.scenario }}" \
+            --scenario "${SCENARIO}" \
             --action apply \
-            --duration "${{ inputs.duration }}"
+            --duration "${DURATION}"
 
       - name: Limpar Experimentos de Caos Ativos
         if: inputs.engine == 'chaos-mesh' && inputs.scenario == 'clean'
@@ -101,20 +118,22 @@ jobs:
       # FLUXO B: Chaos Toolkit (Legado via Job K8s)
       # -----------------------------------------------------------------------
       - name: Aplicar RBAC do Chaos Toolkit (idempotente)
-        if: inputs.engine == 'chaos-toolkit' || inputs.scenario == 'kill-gateway' || inputs.scenario == 'kill-worker-mid-message'
+        if: inputs.engine == 'chaos-toolkit'
         run: kubectl apply -f chaos-test/rbac.yaml
 
       - name: Gerar o ConfigMap a partir do experimento escolhido
-        if: inputs.engine == 'chaos-toolkit' || inputs.scenario == 'kill-gateway' || inputs.scenario == 'kill-worker-mid-message'
+        if: inputs.engine == 'chaos-toolkit'
+        env:
+          SCENARIO: ${{ inputs.scenario }}
         run: |
-          SCENARIO_NAME="${{ inputs.scenario }}"
+          SCENARIO_NAME="${SCENARIO}"
           if [ "$SCENARIO_NAME" = "random" ]; then SCENARIO_NAME="kill-gateway"; fi
           kubectl create configmap chaos-experiment -n apps \
             --from-file=experiment.json="chaos-test/experiment-${SCENARIO_NAME}.json" \
             --dry-run=client -o yaml | kubectl apply -f -
 
       - name: Recriar o Job do Chaos Toolkit
-        if: inputs.engine == 'chaos-toolkit' || inputs.scenario == 'kill-gateway' || inputs.scenario == 'kill-worker-mid-message'
+        if: inputs.engine == 'chaos-toolkit'
         run: |
           kubectl delete job chaos-test -n apps --ignore-not-found
           kubectl apply -f chaos-test/job.yaml

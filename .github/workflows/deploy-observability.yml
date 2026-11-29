@@ -45,18 +45,32 @@ jobs:
         env:
           PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
           STACK_MODE: ${{ github.event.inputs.stack_mode || 'simple' }}
+          OPENOBSERVE_ROOT_EMAIL: ${{ secrets.OPENOBSERVE_ROOT_EMAIL }}
+          OPENOBSERVE_ROOT_PASSWORD: ${{ secrets.OPENOBSERVE_ROOT_PASSWORD }}
+          GRAFANA_ADMIN_USER: ${{ secrets.GRAFANA_ADMIN_USER }}
+          GRAFANA_ADMIN_PASSWORD: ${{ secrets.GRAFANA_ADMIN_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "🔐 Provisionando credenciais dinâmicas do OpenObserve no namespace observability..."
-          OO_EMAIL="admin@example.com"
-          OO_PASS="ComplexPassword123#"
-          OO_AUTH="Basic $(printf '%s:%s' "${OO_EMAIL}" "${OO_PASS}" | base64)"
-          kubectl create secret generic openobserve-credentials \
-            --namespace=observability \
-            --from-literal=auth_header="${OO_AUTH}" \
-            --from-literal=root_user_email="${OO_EMAIL}" \
-            --from-literal=root_user_password="${OO_PASS}" \
-            --dry-run=client -o yaml | kubectl apply -f -
+          echo "🔐 Provisionando credenciais dinâmicas do OpenObserve e Grafana no namespace observability..."
+          if ! kubectl get secret openobserve-credentials -n observability >/dev/null 2>&1; then
+            OO_EMAIL="${OPENOBSERVE_ROOT_EMAIL:-admin@example.com}"
+            OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-$(openssl rand -hex 16)}"
+            OO_AUTH="Basic $(printf '%s:%s' "${OO_EMAIL}" "${OO_PASS}" | base64 | tr -d '\n')"
+            kubectl create secret generic openobserve-credentials \
+              --namespace=observability \
+              --from-literal=auth_header="${OO_AUTH}" \
+              --from-literal=root_user_email="${OO_EMAIL}" \
+              --from-literal=root_user_password="${OO_PASS}"
+          fi
+
+          if ! kubectl get secret grafana-credentials -n observability >/dev/null 2>&1; then
+            GF_USER="${GRAFANA_ADMIN_USER:-admin}"
+            GF_PASS="${GRAFANA_ADMIN_PASSWORD:-$(openssl rand -hex 16)}"
+            kubectl create secret generic grafana-credentials \
+              --namespace=observability \
+              --from-literal=admin_user="${GF_USER}" \
+              --from-literal=admin_password="${GF_PASS}"
+          fi
 
           echo "🚀 Realizando deploy da observabilidade no modo: ${STACK_MODE}..."
           kubectl apply -f observability/openobserve.yaml
@@ -115,34 +129,17 @@ jobs:
           kubectl describe pod -l app=loki -n observability || true
 
 
-      - name: Exibir IPs de Acesso Público (OpenObserve, Grafana e Pyroscope)
+      - name: Instruções de Acesso Seguro (ClusterIP + Port-Forward)
         run: |
-          echo "⏳ Aguardando atribuição de IPs públicos nos LoadBalancers..."
-          OO_IP=""
-          GRAFANA_IP=""
-          PYROSCOPE_IP=""
-          for i in {1..30}; do
-            if [ -z "$OO_IP" ]; then
-              OO_IP=$(kubectl get svc openobserve -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-            fi
-            if [ -z "$GRAFANA_IP" ]; then
-              GRAFANA_IP=$(kubectl get svc grafana -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-            fi
-            if [ -z "$PYROSCOPE_IP" ]; then
-              PYROSCOPE_IP=$(kubectl get svc pyroscope -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-            fi
-            if [ -n "$OO_IP" ] && [ -n "$GRAFANA_IP" ] && [ -n "$PYROSCOPE_IP" ]; then
-              break
-            fi
-            sleep 5
-          done
-
           echo "========================================================="
-          echo "🎉 OpenObserve Web UI: http://${OO_IP:-<pendente>}:5080"
-          echo "   Credenciais: admin@example.com / ComplexPassword123#"
-          echo "📈 Grafana OSS Web UI: http://${GRAFANA_IP:-<pendente>}:3000"
-          echo "   Credenciais: admin / admin"
-          echo "🔥 Pyroscope Web UI: http://${PYROSCOPE_IP:-<pendente>}:4040"
+          echo "🔐 Interfaces de observabilidade isoladas em ClusterIP no namespace observability."
+          echo "   Acesse via túnel autenticado com kubectl port-forward:"
+          echo "   - OpenObserve: kubectl port-forward svc/openobserve -n observability 5080:5080"
+          echo "   - Grafana OSS: kubectl port-forward svc/grafana -n observability 3000:3000"
+          echo "   - Pyroscope:   kubectl port-forward svc/pyroscope -n observability 4040:4040"
+          echo "🔑 Recupere as credenciais diretamente dos Kubernetes Secrets:"
+          echo "   - OpenObserve: kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' | base64 -d"
+          echo "   - Grafana:     kubectl get secret grafana-credentials -n observability -o jsonpath='{.data.admin_password}' | base64 -d"
           echo "========================================================="
 
       - name: Sincronizar e Publicar Painel de Controle AIOps

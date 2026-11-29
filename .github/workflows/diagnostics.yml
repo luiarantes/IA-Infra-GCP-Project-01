@@ -12,14 +12,12 @@ on:
           - "check_cost"
           - "inspect"
           - "expand_nodes"
-          - "expose_web_services"
           - "verify_destroyed"
           - "cleanup_gpu_pool"
           - "deploy_gpu_ollama"
           - "inject_probe_crash"
           - "restore_service_api"
           - "inject_oom_kill"
-          - "fix_iam_access"
 
 permissions:
   contents: read
@@ -138,33 +136,6 @@ jobs:
           sleep 40
           kubectl get nodes -o wide
           kubectl get pods -n apps -o wide
-
-      - name: Expor Grafana e Pyroscope como LoadBalancer (GCP)
-        if: github.event.inputs.action == 'expose_web_services'
-        run: |
-          echo "🌐 Patching services para LoadBalancer no namespace observability..."
-          kubectl patch svc grafana -n observability -p '{"spec": {"type": "LoadBalancer"}}'
-          kubectl patch svc pyroscope -n observability -p '{"spec": {"type": "LoadBalancer"}}'
-          echo "⏳ Aguardando atribuição de IPs públicos do Google Cloud Controller..."
-          GRAFANA_IP=""
-          PYROSCOPE_IP=""
-          for i in {1..30}; do
-            if [ -z "$GRAFANA_IP" ]; then
-              GRAFANA_IP=$(kubectl get svc grafana -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-            fi
-            if [ -z "$PYROSCOPE_IP" ]; then
-              PYROSCOPE_IP=$(kubectl get svc pyroscope -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-            fi
-            if [ -n "$GRAFANA_IP" ] && [ -n "$PYROSCOPE_IP" ]; then
-              break
-            fi
-            sleep 5
-          done
-          echo "========================================================="
-          echo "📈 Grafana OSS Web UI: http://${GRAFANA_IP:-<pendente>}:3000"
-          echo "   Credenciais: admin / admin"
-          echo "🔥 Pyroscope Web UI: http://${PYROSCOPE_IP:-<pendente>}:4040"
-          echo "========================================================="
 
       - name: Cleanup GPU Spot Pool (se selecionado)
         if: github.event.inputs.action == 'cleanup_gpu_pool'
@@ -286,37 +257,21 @@ jobs:
           echo "$TOPICS"
 
           echo ""
-          echo "--- 7. VERIFICAÇÃO DE CUSTO / SALDO ---"
+          echo "--- 7. FORWARDING RULES & IPS EXTERNOS ---"
+          gcloud compute forwarding-rules list --project=${{ secrets.GCP_PROJECT_ID }} --format="table(name,region,IPAddress,target)" 2>&1 || true
+          gcloud compute addresses list --project=${{ secrets.GCP_PROJECT_ID }} --format="table(name,region,address,status)" 2>&1 || true
+
+          echo ""
+          echo "--- 8. BUCKETS GCS & ARTIFACT REGISTRY ---"
+          gcloud storage buckets list --project=${{ secrets.GCP_PROJECT_ID }} --format="table(name,location)" 2>&1 || true
+          gcloud artifacts repositories list --project=${{ secrets.GCP_PROJECT_ID }} --format="table(name,location,format)" 2>&1 || true
+
+          echo ""
+          echo "--- 9. VERIFICAÇÃO DE CUSTO / SALDO ---"
           gcloud billing budgets list --billing-account=${{ secrets.GCP_BILLING_ACCOUNT_ID }} --format="yaml" 2>/dev/null || true
 
           echo ""
           echo "========================================================="
           echo "               FIM DA AUDITORIA FINOPS                   "
-          echo "========================================================="
-
-      - name: Restaurar Permissões de IAM para ia.infra.gcp.project.01@gmail.com
-        if: github.event.inputs.action == 'fix_iam_access'
-        run: |
-          echo "========================================================="
-          echo "    AUDITORIA E RESTAURAÇÃO DE ACESSO IAM NO GOOGLE CLOUD "
-          echo "========================================================="
-          echo "--- 1. POLÍTICA DE IAM ATUAL DO PROJETO ---"
-          gcloud projects get-iam-policy ${{ secrets.GCP_PROJECT_ID }} --format="table(bindings.role, bindings.members)"
-
-          echo ""
-          echo "--- 2. CONCEDENDO PAPÉIS PARA ia.infra.gcp.project.01@gmail.com ---"
-          gcloud projects add-iam-policy-binding ${{ secrets.GCP_PROJECT_ID }} \
-            --member="user:ia.infra.gcp.project.01@gmail.com" \
-            --role="roles/owner"
-
-          gcloud projects add-iam-policy-binding ${{ secrets.GCP_PROJECT_ID }} \
-            --member="user:ia.infra.gcp.project.01@gmail.com" \
-            --role="roles/container.admin"
-
-          echo ""
-          echo "--- 3. CONFIRMAÇÃO DOS PAPÉIS CONCEDIDOS ---"
-          gcloud projects get-iam-policy ${{ secrets.GCP_PROJECT_ID }} --filter="bindings.members:ia.infra.gcp.project.01@gmail.com"
-          echo "========================================================="
-          echo "✅ Sucesso! A conta ia.infra.gcp.project.01@gmail.com agora possui acesso total de Owner e Container Admin."
           echo "========================================================="
 

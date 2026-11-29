@@ -35,6 +35,7 @@ permissions:
   contents: read
   id-token: write
   issues: write # cobre tambem "gh label create" (labels sao parte da API de issues)
+  actions: write # permite disparar agent-pr-creator.yml apos abertura de issue
 
 env:
   CLUSTER_NAME: aiops-gke
@@ -66,6 +67,9 @@ jobs:
       # CPU, memoria, erros 5xx e latencia.
       - name: "Pre-check: algum sinal de problema?"
         id: precheck
+        env:
+          FORCE_RUN: ${{ inputs.force_run }}
+          TARGET_APP: ${{ inputs.target_app }}
         run: |
           END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           START=$(date -u -d '15 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
@@ -82,7 +86,7 @@ jobs:
           # pegava qualquer container do namespace default, incluindo
           # Jobs efemeros (load-test, chaos-test) - achado real de um
           # agente (issue #10, 2026-08-04).
-          KNOWN_APPS_REGEX="(podinfo|gateway|service-api|service-worker|service-downstream)-.*"
+          KNOWN_APPS_REGEX="(podinfo|gateway|service-api|service-worker|service-downstream|buscacep-api|buscacep-worker)-.*"
 
           # Metricas classicas do Cloud Monitoring (timeSeries.list) -
           # cobre restart_count, cpu e memoria. Escopado por
@@ -135,15 +139,15 @@ jobs:
           if is_gt "$LATENCY_P95" 1; then FOUND=true; SIGNALS="${SIGNALS}latency "; fi
 
           # Sobrescrita manual / Modo Laboratório
-          if [ "${{ inputs.force_run }}" = "true" ]; then
+          if [ "${FORCE_RUN}" = "true" ]; then
             echo "⚡ Modo Laboratório: Execução forçada solicitada pelo operador humano."
             FOUND=true
             SIGNALS="${SIGNALS}manual_force "
           fi
 
-          if [ -n "${{ inputs.target_app }}" ]; then
-            echo "🎯 Alvo específico definido: ${{ inputs.target_app }}"
-            SIGNALS="${SIGNALS}target:${{ inputs.target_app }} "
+          if [ -n "${TARGET_APP}" ]; then
+            echo "🎯 Alvo específico definido: ${TARGET_APP}"
+            SIGNALS="${SIGNALS}target:${TARGET_APP} "
           fi
 
           echo "found=${FOUND}" >> "$GITHUB_OUTPUT"
@@ -156,6 +160,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNALS_FOUND: ${{ steps.precheck.outputs.signals }}
+          TARGET_APP: ${{ inputs.target_app }}
+          CONTEXT_HINT: ${{ inputs.context_hint }}
+          FORCE_RUN: ${{ inputs.force_run }}
           AIOPS_ENV: "gcp"
           AIOPS_AI_PROVIDER: "ollama"
           AIOPS_OLLAMA_MODEL: "qwen2.5-coder:7b"
@@ -164,8 +171,15 @@ jobs:
           AIOPS_LOCAL_TRACKER: "github"
           AIOPS_OLLAMA_TIMEOUT: "600"
         run: |
-          set -e
+          set -euo pipefail
           echo "🤖 [AIOps Privado]: Iniciando investigação com Modelo Local no GKE (Zero Data Export)..."
+
+          BEFORE_ISSUE=$(gh issue list --label "agent-finding" --state open --limit 1 --json number --jq '.[0].number // ""' || true)
+
+          # Carrega credenciais dinâmicas do OpenObserve a partir do Kubernetes Secret
+          AIOPS_OO_USER=$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_email}' 2>/dev/null | base64 -d || true)
+          AIOPS_OO_PASS=$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' 2>/dev/null | base64 -d || true)
+          export AIOPS_OO_USER AIOPS_OO_PASS
 
           # Port-forwards para comunicação interna com os serviços do GKE
           kubectl port-forward svc/ollama 11434:11434 -n observability > /tmp/pf-ollama.log 2>&1 &
@@ -175,7 +189,7 @@ jobs:
           kubectl port-forward svc/loki 3100:3100 -n observability > /tmp/pf-loki.log 2>&1 &
           PF_LOKI=$!
 
-          trap "kill $PF_OLLAMA $PF_OO $PF_LOKI 2>/dev/null || true" EXIT
+          trap 'kill "$PF_OLLAMA" "$PF_OO" "$PF_LOKI" 2>/dev/null || true' EXIT
 
           echo "⏳ Aguardando disponibilidade do endpoint do Ollama GPU..."
           CONNECTED=false
@@ -193,23 +207,31 @@ jobs:
             exit 1
           fi
 
-          EXTRA_ARGS=""
-          if [ -n "${{ inputs.target_app }}" ]; then
-            EXTRA_ARGS="${EXTRA_ARGS} --app '${{ inputs.target_app }}'"
+          ARGS=(
+            --role "log-analyzer"
+            --task-file "agents/log-analyzer/TASK.md"
+            --context "O pre-check encontrou sinal(is) de problema no cluster GKE: ${SIGNALS_FOUND}. Investigue com kubectl_inspect e abra a issue formal de diagnóstico com a ferramenta create_issue."
+          )
+          if [ -n "${TARGET_APP}" ]; then
+            ARGS+=(--app "${TARGET_APP}")
           fi
-          if [ -n "${{ inputs.context_hint }}" ]; then
-            EXTRA_ARGS="${EXTRA_ARGS} --hint '${{ inputs.context_hint }}'"
+          if [ -n "${CONTEXT_HINT}" ]; then
+            ARGS+=(--hint "${CONTEXT_HINT}")
           fi
-          if [ "${{ inputs.force_run }}" = "true" ]; then
-            EXTRA_ARGS="${EXTRA_ARGS} --force"
+          if [ "${FORCE_RUN}" = "true" ]; then
+            ARGS+=(--force)
           fi
 
-          # Executa o Agent Runner Engine agnóstico de Self-Healing
-          eval python3 agents/engine/agent_runner.py \
-            --role "log-analyzer" \
-            --task-file "agents/log-analyzer/TASK.md" \
-            --context "\"O pre-check encontrou sinal(is) de problema no cluster GKE: ${SIGNALS_FOUND}. Investigue com kubectl_inspect e abra a issue formal de diagnóstico com a ferramenta create_issue.\"" \
-            ${EXTRA_ARGS}
+          # Executa o Agent Runner Engine agnóstico de Self-Healing (sem eval)
+          python3 agents/engine/agent_runner.py "${ARGS[@]}"
+
+          # Issues abertas com GITHUB_TOKEN nao disparam on:issues (anti-recursao do Actions).
+          # Encadeia explicitamente o PR Creator caso uma nova issue agent-finding tenha sido aberta.
+          AFTER_ISSUE=$(gh issue list --label "agent-finding" --state open --limit 1 --json number --jq '.[0].number // ""' || true)
+          if [ -n "${AFTER_ISSUE}" ] && [ "${AFTER_ISSUE}" != "${BEFORE_ISSUE}" ]; then
+            echo "🔗 Nova issue #${AFTER_ISSUE} detectada. Disparando agent-pr-creator.yml..."
+            gh workflow run agent-pr-creator.yml --ref main -f issue_number="${AFTER_ISSUE}" -f ai_engine="ollama-gpu" || true
+          fi
 
       # Motor Alternativo: Claude Code (SaaS externo / Anthropic API)
       # ATENÇÃO: Desativado por padrão! Somente executa se o operador humano escolher explicitamente no workflow dispatch.

@@ -11,7 +11,6 @@ on:
 permissions:
   contents: read
   id-token: write
-  pull-requests: write
 
 env:
   TF_WORKING_DIR: infra/environments/test

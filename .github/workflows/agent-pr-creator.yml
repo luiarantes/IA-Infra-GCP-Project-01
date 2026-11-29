@@ -82,12 +82,16 @@ jobs:
           AIOPS_LOCAL_TRACKER: "github"
           AIOPS_OLLAMA_TIMEOUT: "600"
         run: |
-          set -e
+          set -euo pipefail
+          if [ -z "${ISSUE_NUMBER}" ]; then
+            echo "❌ Erro: número da issue não informado."
+            exit 1
+          fi
           echo "🤖 [AIOps Privado]: Iniciando geração de fix com Modelo Local no GKE (Zero Data Export)..."
 
           kubectl port-forward svc/ollama 11434:11434 -n observability > /tmp/pf-ollama-pr.log 2>&1 &
           PF_OLLAMA=$!
-          trap "kill $PF_OLLAMA 2>/dev/null || true" EXIT
+          trap 'kill "$PF_OLLAMA" 2>/dev/null || true' EXIT
 
           echo "⏳ Aguardando endpoint do Ollama GPU..."
           CONNECTED=false
@@ -105,16 +109,16 @@ jobs:
             exit 1
           fi
 
-          EXTRA_HINT=""
-          if [ -n "$CONTEXT_INSTRUCTION" ]; then
-            EXTRA_HINT=" --hint \"$CONTEXT_INSTRUCTION\""
+          ARGS=(
+            --role "pr-creator"
+            --task-file "agents/pr-creator/TASK.md"
+            --context "Issue #${ISSUE_NUMBER}: Leia a issue usando view_issue(issue_number=${ISSUE_NUMBER}) e inspecione os manifestos em apps/ com read_file. Se houver defeito real no manifesto Git, aplique a correção cirúrgica com apply_patch e abra o PR com create_git_pr(branch_name='agent-fix/issue-${ISSUE_NUMBER}'). Se o manifesto no Git já estiver saudável (ex: drift apenas em runtime), NÃO altere arquivos: use comment_issue(issue_number=${ISSUE_NUMBER}) explicando o diagnóstico."
+          )
+          if [ -n "${CONTEXT_INSTRUCTION}" ]; then
+            ARGS+=(--hint "${CONTEXT_INSTRUCTION}")
           fi
 
-          eval python3 agents/engine/agent_runner.py \
-            --role "pr-creator" \
-            --task-file "agents/pr-creator/TASK.md" \
-            --context "\"Issue #${ISSUE_NUMBER}: Leia a issue usando view_issue(issue_number=${ISSUE_NUMBER}), analise os manifestos em apps/ com read_file, aplique a correção cirúrgica com apply_patch e crie o Pull Request com create_git_pr(branch_name='agent-fix/issue-${ISSUE_NUMBER}').\"" \
-            $EXTRA_HINT
+          python3 agents/engine/agent_runner.py "${ARGS[@]}"
 
       # Motor Alternativo: Claude Code (SaaS externo / Anthropic API)
       # ATENÇÃO: Desativado por padrão! Somente executa se o operador humano escolher explicitamente via input ou label 'ai:claude'.

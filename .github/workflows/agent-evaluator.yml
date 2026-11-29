@@ -23,9 +23,15 @@ on:
         required: false
         default: ""
         type: string
+      chaos_run_id:
+        description: "Run ID do workflow chaos-test.yml para baixar o artefato chaos-ground-truth (opcional; padrão: último run bem-sucedido)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
+  actions: read
   issues: write
   pull-requests: read
   id-token: write
@@ -53,6 +59,25 @@ jobs:
           location: ${{ env.CLUSTER_LOCATION }}
           project_id: ${{ env.GCP_PROJECT }}
 
+      - name: "Baixar Artefato de Ground Truth do Chaos Test"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHAOS_RUN_ID: ${{ github.event.inputs.chaos_run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p chaos-test/.ground-truth
+          RUN_ID="${CHAOS_RUN_ID}"
+          if [ -z "${RUN_ID}" ]; then
+            RUN_ID=$(gh run list --workflow=chaos-test.yml --status=success --limit=1 --json databaseId --jq '.[0].databaseId // ""')
+          fi
+          if [ -z "${RUN_ID}" ]; then
+            echo "❌ Nenhum run bem-sucedido de chaos-test.yml encontrado para baixar chaos-ground-truth."
+            exit 1
+          fi
+          echo "📥 Baixando artefato 'chaos-ground-truth' do run #${RUN_ID}..."
+          gh run download "${RUN_ID}" --name chaos-ground-truth --dir chaos-test/.ground-truth
+          ls -la chaos-test/.ground-truth/ground-truth.json
+
       # Motor Padrão: Modelo Privado/Local (Ollama com aceleração GPU no GKE)
       - name: "Auditar Incidente com IA Local (Ollama GPU no GKE - Default)"
         if: github.event.inputs.ai_engine != 'claude'
@@ -64,22 +89,30 @@ jobs:
           AIOPS_AI_PROVIDER: "ollama"
           AIOPS_OLLAMA_MODEL: "qwen2.5-coder:7b"
           AIOPS_LOCAL_TRACKER: "github"
+          AIOPS_OLLAMA_TIMEOUT: "600"
         run: |
-          set -e
+          set -euo pipefail
           echo "🤖 [AIOps Evaluator]: Iniciando auditoria autônoma de resiliência com Ollama GPU no GKE..."
 
           kubectl port-forward svc/ollama 11434:11434 -n observability > /tmp/pf-ollama-eval.log 2>&1 &
           PF_OLLAMA=$!
-          trap "kill $PF_OLLAMA 2>/dev/null || true" EXIT
+          trap 'kill "$PF_OLLAMA" 2>/dev/null || true' EXIT
 
           echo "⏳ Aguardando endpoint do Ollama GPU..."
+          CONNECTED=false
           for i in {1..30}; do
             if curl -s http://localhost:11434/api/version >/dev/null 2>&1; then
               echo "✅ Conexão com o Ollama GPU estabelecida com sucesso!"
+              CONNECTED=true
               break
             fi
             sleep 1
           done
+          if [ "$CONNECTED" != "true" ]; then
+            echo "❌ Erro: Endpoint do Ollama não respondeu na porta 11434 após 30 segundos. Logs do port-forward:"
+            cat /tmp/pf-ollama-eval.log || true
+            exit 1
+          fi
 
           python3 agents/engine/agent_runner.py \
             --role "evaluator" \

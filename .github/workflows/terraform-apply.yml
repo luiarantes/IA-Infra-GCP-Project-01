@@ -63,7 +63,9 @@ jobs:
       - name: Terraform Force Unlock (se especificado)
         if: ${{ github.event.inputs.unlock_id != '' }}
         working-directory: ${{ env.TF_WORKING_DIR }}
-        run: terraform force-unlock -force "${{ github.event.inputs.unlock_id }}" || true
+        env:
+          UNLOCK_ID: ${{ github.event.inputs.unlock_id }}
+        run: terraform force-unlock -force "${UNLOCK_ID}" || true
 
       - name: Terraform Apply
         working-directory: ${{ env.TF_WORKING_DIR }}
