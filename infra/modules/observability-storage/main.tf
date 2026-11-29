@@ -4,6 +4,7 @@ resource "google_storage_bucket" "loki_chunks" {
   location                    = var.region
   force_destroy               = true
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 
   lifecycle_rule {
     action {
@@ -21,6 +22,7 @@ resource "google_storage_bucket" "tempo_traces" {
   location                    = var.region
   force_destroy               = true
   uniform_bucket_level_access = true
+  public_access_prevention    = "enforced"
 
   lifecycle_rule {
     action {
@@ -40,13 +42,13 @@ resource "google_service_account" "grafana_storage" {
 
 resource "google_storage_bucket_iam_member" "loki_storage" {
   bucket = google_storage_bucket.loki_chunks.name
-  role   = "roles/storage.admin"
+  role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.grafana_storage.email}"
 }
 
 resource "google_storage_bucket_iam_member" "tempo_storage" {
   bucket = google_storage_bucket.tempo_traces.name
-  role   = "roles/storage.admin"
+  role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.grafana_storage.email}"
 }
 

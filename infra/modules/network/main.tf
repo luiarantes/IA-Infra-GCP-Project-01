@@ -24,7 +24,7 @@ resource "google_compute_subnetwork" "subnet" {
   }
 }
 
-# Permite trafego interno entre os nos/pods do GKE Autopilot
+# Permite trafego interno entre os nos/pods do GKE Standard
 resource "google_compute_firewall" "allow_internal" {
   name    = "${var.network_name}-allow-internal"
   project = var.project_id

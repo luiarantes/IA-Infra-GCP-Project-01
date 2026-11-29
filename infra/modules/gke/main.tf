@@ -37,12 +37,34 @@ resource "google_container_cluster" "primary" {
   }
 }
 
+# Service Account dedicada com principio do menor privilegio para os nos GKE
+# (evita herdar a Compute Engine Default SA que possui roles/editor).
+resource "google_service_account" "gke_nodes" {
+  project      = var.project_id
+  account_id   = "${var.cluster_name}-nodes"
+  display_name = "GKE Nodes Least-Privilege SA (${var.cluster_name})"
+}
+
+resource "google_project_iam_member" "gke_nodes_roles" {
+  for_each = toset([
+    "roles/logging.logWriter",
+    "roles/monitoring.metricWriter",
+    "roles/monitoring.viewer",
+    "roles/stackdriver.resourceMetadata.writer",
+    "roles/artifactregistry.reader",
+  ])
+
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.gke_nodes.email}"
+}
+
 resource "google_container_node_pool" "spot_nodes" {
-  name       = "spot-node-pool"
-  project    = var.project_id
-  location   = var.zone
-  cluster    = google_container_cluster.primary.name
-  node_count = 1
+  name               = "spot-node-pool"
+  project            = var.project_id
+  location           = var.zone
+  cluster            = google_container_cluster.primary.name
+  initial_node_count = var.min_node_count
 
   autoscaling {
     min_node_count = var.min_node_count
@@ -55,10 +77,11 @@ resource "google_container_node_pool" "spot_nodes" {
   }
 
   node_config {
-    spot         = true
-    machine_type = var.machine_type
-    disk_size_gb = 30
-    disk_type    = "pd-standard"
+    spot            = true
+    machine_type    = var.machine_type
+    disk_size_gb    = 30
+    disk_type       = "pd-standard"
+    service_account = google_service_account.gke_nodes.email
 
     oauth_scopes = [
       "https://www.googleapis.com/auth/cloud-platform",
@@ -70,6 +93,8 @@ resource "google_container_node_pool" "spot_nodes" {
 
     tags = ["gke-node", "aiops-node"]
   }
+
+  depends_on = [google_project_iam_member.gke_nodes_roles]
 }
 
 # Node pool dedicado para inferência privada de agentes AIOps:
@@ -78,12 +103,12 @@ resource "google_container_node_pool" "spot_nodes" {
 # - Driver da NVIDIA instalado automaticamente pelo GKE (gpu_driver_version = "DEFAULT")
 # - Taint dedicado para isolar a GPU e impedir que pods comuns ocupem o nó
 resource "google_container_node_pool" "gpu_spot_nodes" {
-  count      = var.enable_gpu_pool ? 1 : 0
-  name       = "gpu-spot-pool"
-  project    = var.project_id
-  location   = var.zone
-  cluster    = google_container_cluster.primary.name
-  node_count = var.gpu_node_count
+  count              = var.enable_gpu_pool ? 1 : 0
+  name               = "gpu-spot-pool"
+  project            = var.project_id
+  location           = var.zone
+  cluster            = google_container_cluster.primary.name
+  initial_node_count = var.gpu_node_count
 
   autoscaling {
     min_node_count = var.gpu_min_node_count
@@ -96,10 +121,11 @@ resource "google_container_node_pool" "gpu_spot_nodes" {
   }
 
   node_config {
-    spot         = true
-    machine_type = var.gpu_machine_type
-    disk_size_gb = 50
-    disk_type    = "pd-balanced"
+    spot            = true
+    machine_type    = var.gpu_machine_type
+    disk_size_gb    = 50
+    disk_type       = "pd-balanced"
+    service_account = google_service_account.gke_nodes.email
 
     guest_accelerator {
       type  = var.gpu_type
@@ -126,4 +152,6 @@ resource "google_container_node_pool" "gpu_spot_nodes" {
 
     tags = ["gke-node", "aiops-gpu-node"]
   }
+
+  depends_on = [google_project_iam_member.gke_nodes_roles]
 }

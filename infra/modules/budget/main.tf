@@ -16,9 +16,9 @@ resource "google_pubsub_subscription" "budget_alerts_pull" {
   name    = "budget-alerts-failsafe-pull"
   topic   = google_pubsub_topic.budget_alerts[0].id
 
-  # Mensagens de orcamento nao sao urgentes por natureza - retencao
-  # generosa e ack_deadline curto (o workflow so precisa ler e decidir)
-  message_retention_duration = "1200s"
+  # Retencao de 24h garante margem ampla sobre o cron de 30min (+ jitter)
+  # do workflow cost-failsafe.yml, evitando expiracao silenciosa de alertas.
+  message_retention_duration = "86400s"
   ack_deadline_seconds       = 30
 }
 

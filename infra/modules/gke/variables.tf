@@ -65,9 +65,9 @@ variable "gpu_machine_type" {
 }
 
 variable "gpu_node_count" {
-  description = "Contagem inicial de nós de GPU"
+  description = "Contagem inicial de nós de GPU (0 inicia em scale-to-zero até demanda do pod Ollama GPU)"
   type        = number
-  default     = 1
+  default     = 0
 }
 
 variable "gpu_min_node_count" {

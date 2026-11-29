@@ -158,6 +158,7 @@ module "buscacep_workload_identity" {
   roles = [
     "roles/pubsub.publisher",
     "roles/pubsub.subscriber",
+    "roles/cloudtrace.agent",
   ]
 
   depends_on = [module.gke, google_project_service.apis]
@@ -211,14 +212,21 @@ resource "google_pubsub_subscription" "buscacep_dlq" {
   depends_on = [google_pubsub_topic.buscacep_dlq]
 }
 
-# O agente de servico do Pub/Sub precisa publicar na DLQ quando uma mensagem
-# excede max_delivery_attempts — sem este binding a dead-letter policy e
-# ignorada silenciosamente.
+# O agente de servico do Pub/Sub precisa publicar na DLQ E ter permissao de
+# subscriber na subscription de origem para encaminhar mensagens mortas —
+# sem ambos os bindings, a dead-letter policy e ignorada silenciosamente.
 resource "google_pubsub_topic_iam_member" "pubsub_sa_dlq_publisher" {
   project = var.project_id
   topic   = google_pubsub_topic.buscacep_dlq.name
   role    = "roles/pubsub.publisher"
   member  = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
+resource "google_pubsub_subscription_iam_member" "pubsub_sa_dlq_subscriber" {
+  project      = var.project_id
+  subscription = google_pubsub_subscription.buscacep.name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 # =============================================================================
@@ -280,5 +288,5 @@ module "observability_storage" {
   project_id = var.project_id
   region     = var.region
 
-  depends_on = [google_project_service.apis]
+  depends_on = [module.gke, google_project_service.apis]
 }
