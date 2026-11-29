@@ -5,14 +5,15 @@
 # Suporta sorteio aleatório de falhas e gera o gabarito (Ground Truth)
 # para auditoria autônoma de diagnóstico pelo Evaluator Agent.
 # =============================================================================
-import os
-import sys
-import json
-import uuid
-import random
 import argparse
+import json
+import os
+import random
+import re
 import subprocess
-from datetime import datetime, timezone
+import sys
+import uuid
+from datetime import UTC, datetime
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 EXPERIMENTS_DIR = os.path.join(BASE_DIR, "experiments")
@@ -36,7 +37,7 @@ SCENARIOS = {
         "fault_category": "http_5xx",
         "target_component": "service-downstream",
         "manifest": "cascading-5xx.yaml",
-        "parameters": {"action": "abort", "status_code": 500, "percentage": 100},
+        "parameters": {"target": "Response", "port": 8080, "method": "POST", "path": "/process", "status_code": 500},
         "expected_symptoms": [
             "Aumento na taxa de erros HTTP 5xx nos logs e métricas",
             "Exceções capturadas nos logs do service-worker / gateway",
@@ -69,7 +70,7 @@ SCENARIOS = {
             "Aumento no restart_count do container"
         ],
         "ground_truth_rca": "Esgotamento progressivo de limite de memória (StressChaos) forçando terminação OOMKilled (Exit Code 137).",
-        "expected_remediation": "Aumento dos limites de memória (requests.memory: 128Mi, limits.memory: 256Mi) no deployment.yaml."
+        "expected_remediation": "Aumento dos limites de memória acima do pico injetado de 280Mi (ex: requests.memory: 256Mi, limits.memory: 512Mi) no deployment.yaml."
     },
     "pod-kill": {
         "fault_category": "restart_count",
@@ -109,8 +110,8 @@ def apply_scenario(scenario_name: str, duration: str = "5m"):
         print(f"❌ Manifesto não encontrado: {manifest_path}")
         sys.exit(1)
 
-    exp_id = f"exp-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    now_iso = datetime.now(timezone.utc).isoformat()
+    exp_id = f"exp-{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    now_iso = datetime.now(UTC).isoformat()
 
     ground_truth = {
         "experiment_id": exp_id,
@@ -131,13 +132,27 @@ def apply_scenario(scenario_name: str, duration: str = "5m"):
     with open(gt_file, "w", encoding="utf-8") as f:
         json.dump(ground_truth, f, indent=2, ensure_ascii=False)
 
-    # Aplica manifesto no cluster
-    code, out, err = run_cmd(["kubectl", "apply", "-f", manifest_path])
+    # Aplica manifesto no cluster respeitando --duration sem alterar o arquivo no Git
+    with open(manifest_path, encoding="utf-8") as mf:
+        manifest_yaml = mf.read()
+    manifest_yaml = re.sub(
+        r'(^\s*duration:\s*)"[^"]+"',
+        rf'\1"{duration}"',
+        manifest_yaml,
+        flags=re.MULTILINE,
+    )
+    res = subprocess.run(
+        ["kubectl", "apply", "-f", "-"],
+        input=manifest_yaml,
+        capture_output=True,
+        text=True,
+    )
+    code, err = res.returncode, res.stderr.strip()
     if code != 0:
         print(f"⚠️ Aviso ao aplicar manifesto ({meta['manifest']}): {err}")
         print("Certifique-se de que os CRDs do Chaos Mesh estão instalados no cluster.")
     else:
-        print(f"🌪️ [Chaos Mesh]: Experimento '{chosen_key}' aplicado com sucesso no cluster!")
+        print(f"🌪️ [Chaos Mesh]: Experimento '{chosen_key}' aplicado com sucesso no cluster (duração: {duration})!")
 
     print(f"📁 Gabarito (Ground Truth) registrado com segurança em: {gt_file}")
     print(f"   - ID: {exp_id}")
@@ -149,7 +164,7 @@ def apply_scenario(scenario_name: str, duration: str = "5m"):
 
 def delete_all():
     print("🧹 Removendo todos os experimentos de caos do cluster...")
-    for key, meta in SCENARIOS.items():
+    for meta in SCENARIOS.values():
         manifest_path = os.path.join(EXPERIMENTS_DIR, meta["manifest"])
         if os.path.exists(manifest_path):
             run_cmd(["kubectl", "delete", "-f", manifest_path, "--ignore-not-found"])
@@ -162,7 +177,7 @@ def delete_all():
 def show_status():
     gt_file = os.path.join(GROUND_TRUTH_DIR, "ground-truth.json")
     if os.path.exists(gt_file):
-        with open(gt_file, "r", encoding="utf-8") as f:
+        with open(gt_file, encoding="utf-8") as f:
             data = json.load(f)
         print("📄 Experimento Ativo no Gabarito (Ground Truth):")
         print(json.dumps(data, indent=2, ensure_ascii=False))

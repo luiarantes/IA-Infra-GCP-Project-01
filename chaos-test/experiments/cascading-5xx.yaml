@@ -13,9 +13,10 @@ spec:
       - apps
     labelSelectors:
       app: service-downstream
-  target: Request
-  port: 8000
-  method: GET
-  path: "*"
-  abort: true
+  target: Response
+  port: 8080
+  method: POST
+  path: "/process"
+  replace:
+    code: 500
   duration: "5m"

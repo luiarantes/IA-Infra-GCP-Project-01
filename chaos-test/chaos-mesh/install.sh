@@ -27,14 +27,14 @@ CURRENT_CONTEXT=$(kubectl config current-context 2>/dev/null || echo "")
 
 if echo "${CURRENT_CONTEXT}" | grep -qiE "kind|local"; then
     echo "💻 Ambiente Local (Kind) detectado."
-    echo "🔌 Configurando Chaos Dashboard como NodePort na porta 32333 (hostPort 2333 no host)..."
-    SERVICE_FLAGS="--set dashboard.service.type=NodePort --set dashboard.service.nodePort=32333"
+    echo "🔌 Configurando Chaos Dashboard como NodePort na porta 32333 (hostPort 2333 apenas em localhost)..."
+    SERVICE_FLAGS="--set dashboard.service.type=NodePort --set dashboard.service.nodePort=32333 --set dashboard.securityMode=false"
     EXPECTED_URL="http://localhost:2333"
 else
     echo "☁️ Ambiente Nuvem (GCP / GKE) detectado."
-    echo "🌐 Configurando Chaos Dashboard como LoadBalancer (IP público sem port-forward)..."
-    SERVICE_FLAGS="--set dashboard.service.type=LoadBalancer"
-    EXPECTED_URL="http://<alocando-ip-publico>:2333"
+    echo "🔐 Configurando Chaos Dashboard como ClusterIP com securityMode=true (acesso seguro via port-forward)..."
+    SERVICE_FLAGS="--set dashboard.service.type=ClusterIP --set dashboard.securityMode=true"
+    EXPECTED_URL="http://localhost:2333 (via kubectl port-forward svc/chaos-dashboard -n chaos-mesh 2333:2333)"
 fi
 
 echo "🚀 Instalando / Atualizando Chaos Mesh no namespace 'chaos-mesh'..."
@@ -44,7 +44,6 @@ helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh \
     --set chaosDaemon.runtime=containerd \
     --set chaosDaemon.socketPath=/run/containerd/containerd.sock \
     --set dashboard.create=true \
-    --set dashboard.securityMode=false \
     ${SERVICE_FLAGS} \
     --wait --timeout 300s
 
@@ -57,19 +56,8 @@ echo "========================================================="
 if echo "${CURRENT_CONTEXT}" | grep -qiE "kind|local"; then
     echo " 🎉 Chaos Dashboard Web UI disponível em: ${EXPECTED_URL}"
 else
-    echo "⏳ Aguardando IP externo do LoadBalancer para o Chaos Dashboard..."
-    CHAOS_IP=""
-    for i in {1..20}; do
-        CHAOS_IP=$(kubectl get svc chaos-dashboard -n chaos-mesh -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
-        if [ -n "$CHAOS_IP" ]; then
-            break
-        fi
-        sleep 5
-    done
-    if [ -n "$CHAOS_IP" ]; then
-        echo " 🎉 Chaos Dashboard Web UI: http://${CHAOS_IP}:2333"
-    else
-        echo " ℹ️ IP do LoadBalancer pendente. Consulte com: kubectl get svc chaos-dashboard -n chaos-mesh"
-    fi
+    echo " 🔐 Chaos Dashboard isolado internamente (ClusterIP + securityMode=true)."
+    echo "    Acesse via túnel seguro:"
+    echo "    kubectl port-forward svc/chaos-dashboard -n chaos-mesh 2333:2333"
 fi
 echo "========================================================="
