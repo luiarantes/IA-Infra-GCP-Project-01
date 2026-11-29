@@ -34,6 +34,8 @@ spec:
               value: "http://buscacep-api.apps:80"
             - name: PROJECT_ID
               value: "${PROJECT_ID}"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.observability:4318/v1/traces"
             - name: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
               value: "http://otel-collector.observability:4318/v1/logs"
             - name: PYROSCOPE_SERVER_ADDRESS

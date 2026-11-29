@@ -37,7 +37,8 @@ if OTEL_EXPORTER_OTLP_ENDPOINT:
                 headers[k.strip()] = v.strip()
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=OTEL_EXPORTER_OTLP_ENDPOINT, headers=headers)))
     logger.info("Tracing OTel habilitado via OTLP: %s", OTEL_EXPORTER_OTLP_ENDPOINT)
-elif ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
+
+if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
     try:
         from opentelemetry.exporter.cloud_trace import CloudTraceSpanExporter
         provider.add_span_processor(BatchSpanProcessor(CloudTraceSpanExporter(project_id=PROJECT_ID)))
@@ -116,8 +117,11 @@ async def work(payload: dict | None = None):
             logger.error("falha ao chamar service-api: %s", exc)
             raise HTTPException(status_code=502, detail="service-api indisponivel") from exc
 
-    body = response.json()
-    logger.info("trace_id=%s request_id=%s", trace_id, body.get("request_id"))
+    try:
+        body = response.json()
+    except Exception:
+        body = {"detail": response.text}
+    logger.info("trace_id=%s request_id=%s", trace_id, body.get("request_id") if isinstance(body, dict) else None)
 
     return JSONResponse(content=body, status_code=response.status_code)
 

@@ -37,7 +37,8 @@ if OTEL_EXPORTER_OTLP_ENDPOINT:
                 headers[k.strip()] = v.strip()
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=OTEL_EXPORTER_OTLP_ENDPOINT, headers=headers)))
     logger.info("Tracing OTel habilitado via OTLP: %s", OTEL_EXPORTER_OTLP_ENDPOINT)
-elif ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
+
+if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
     try:
         from opentelemetry.exporter.cloud_trace import CloudTraceSpanExporter
         provider.add_span_processor(BatchSpanProcessor(CloudTraceSpanExporter(project_id=PROJECT_ID)))
@@ -97,7 +98,6 @@ topic_path = publisher.topic_path(PROJECT_ID, PUBSUB_TOPIC)
 # Se estiver em modo emulador, garante a existência do tópico no boot
 if PUBSUB_EMULATOR_HOST:
     try:
-        from google.api_core.exceptions import AlreadyExists
         publisher.create_topic(request={"name": topic_path})
         logger.info("Tópico criado no emulador Pub/Sub: %s", topic_path)
     except Exception as exc:

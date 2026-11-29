@@ -33,7 +33,8 @@ if OTEL_EXPORTER_OTLP_ENDPOINT:
                 headers[k.strip()] = v.strip()
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=OTEL_EXPORTER_OTLP_ENDPOINT, headers=headers)))
     logger.info("Tracing OTel habilitado via OTLP: %s", OTEL_EXPORTER_OTLP_ENDPOINT)
-elif ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
+
+if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
     try:
         from opentelemetry.exporter.cloud_trace import CloudTraceSpanExporter
         provider.add_span_processor(BatchSpanProcessor(CloudTraceSpanExporter(project_id=PROJECT_ID)))

@@ -33,6 +33,8 @@ spec:
               value: "${PROJECT_ID}"
             - name: PUBSUB_TOPIC
               value: "microservices-queue"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.observability:4318/v1/traces"
             - name: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT
               value: "http://otel-collector.observability:4318/v1/logs"
             - name: PYROSCOPE_SERVER_ADDRESS

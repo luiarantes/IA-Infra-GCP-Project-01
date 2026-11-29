@@ -42,7 +42,8 @@ if OTEL_EXPORTER_OTLP_ENDPOINT:
                 headers[k.strip()] = v.strip()
     provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=OTEL_EXPORTER_OTLP_ENDPOINT, headers=headers)))
     logger.info("Tracing OTel habilitado via OTLP: %s", OTEL_EXPORTER_OTLP_ENDPOINT)
-elif ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
+
+if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
     try:
         from opentelemetry.exporter.cloud_trace import CloudTraceSpanExporter
         provider.add_span_processor(BatchSpanProcessor(CloudTraceSpanExporter(project_id=PROJECT_ID)))
@@ -150,9 +151,15 @@ def _iniciar_subscriber():
                 logger.warning("Tentativa %d/15 conectando ao emulador Pub/Sub: %s", tentativa, exc)
                 time.sleep(2)
 
-    subscriber.subscribe(subscription_path, callback=handle_message)
+    streaming_pull_future = subscriber.subscribe(subscription_path, callback=handle_message)
     _subscriber_started.set()
     logger.info("subscriber iniciado em %s", subscription_path)
+    try:
+        streaming_pull_future.result()
+    except Exception:
+        logger.exception("streaming pull encerrado inesperadamente; marcando worker como nao pronto")
+        _subscriber_started.clear()
+        streaming_pull_future.cancel()
 
 
 @app.on_event("startup")

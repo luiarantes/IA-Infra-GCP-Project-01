@@ -1,13 +1,14 @@
 import logging
 import os
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Response, status
+
+from fastapi import FastAPI, status
 from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from prometheus_fastapi_instrumentator import Instrumentator
 
 SERVICE_NAME = os.getenv("SERVICE_NAME", "sample-microservice")
