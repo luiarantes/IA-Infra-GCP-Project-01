@@ -6,8 +6,8 @@ aprovação humana obrigatória antes de qualquer mudança).
 
 ## Contexto
 
-O projeto GCP é `ia-infra-gcp-project-01`, o cluster é `aiops-gke`, região
-`us-central1`. Um pre-check (sem IA) identificou sinal de problema em uma
+O projeto GCP é `ia-infra-gcp-project-01`, o cluster é `aiops-gke`, zona
+`us-central1-a`. Um pre-check (sem IA) identificou sinal de problema em uma
 ou mais destas categorias, cada uma monitorada por uma política de alerta
 própria:
 
@@ -72,7 +72,7 @@ precisa checar tudo se só uma categoria foi sinalizada.
 
 ## Regras importantes
 
-- Você tem acesso estritamente a ferramentas de **leitura** e investigação (`kubectl_inspect`, `query_prometheus`, `scrape_pod_metrics`, `query_loki_logs`, `read_file`) e à ferramenta de abertura de diagnóstico (`create_issue`).
+- Você tem acesso estritamente a ferramentas de **leitura** e investigação (`kubectl_inspect`, `query_prometheus`, `scrape_pod_metrics`, `query_loki_logs`) e à ferramenta de abertura de diagnóstico (`create_issue`).
 - Ao identificar a causa-raiz através dos comandos de inspeção (geralmente em 2 a 3 turnos), conclua a tarefa chamando **`create_issue`**. Não repita chamadas idênticas de inspeção.
 - Escreva a issue em português, direto ao ponto.
 - Se não encontrar evidência que confirme o sinal do pre-check (falso positivo), abra a issue mesmo assim explicando que não encontrou evidência de problema atual.

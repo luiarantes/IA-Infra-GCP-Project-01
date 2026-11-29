@@ -39,10 +39,10 @@ else
     echo "ℹ️ Metrics-Server inicializando métricas..."
 fi
 
-# 3. Checagem de Métricas HTTP (/metrics nos pods de app)
+# 3. Checagem de Métricas HTTP (/metrics nos pods de app via Kubelet API proxy, sem depender de curl no container)
 for pod in $(kubectl get pods -n apps -l app=buscacep-api -o jsonpath='{.items[*].metadata.name}'); do
     if [ -n "$pod" ]; then
-        METRICS_OUTPUT=$(kubectl exec "$pod" -n apps -- curl -s http://localhost:8000/metrics 2>/dev/null || true)
+        METRICS_OUTPUT=$(kubectl get --raw "/api/v1/namespaces/apps/pods/${pod}:8000/proxy/metrics" 2>/dev/null || true)
         FIVEXX=$( (echo "$METRICS_OUTPUT" | grep 'http_requests_total.*status="5' || true) | awk '{sum+=$NF} END {print sum+0}')
         if [ "${FIVEXX:-0}" -gt 0 ]; then
             echo "⚠️ Detectados erros HTTP 5xx no pod $pod: $FIVEXX"

@@ -12,23 +12,21 @@ A issue #${ISSUE_NUMBER} foi aberta por um agente de observabilidade
 
 ## Sua tarefa
 
-1. Leia a issue com `gh issue view ${ISSUE_NUMBER}`.
-2. Entenda a causa raiz descrita nela.
+1. Leia a issue usando `view_issue` (ou `gh issue view ${ISSUE_NUMBER}`).
+2. Entenda a causa raiz descrita nela e inspecione o manifesto correspondente com `read_file`.
 3. Decida se existe uma mudança de código razoável a propor:
    - Exemplos de mudanças válidas: ajustar `readinessProbe`/`livenessProbe`
      ou `resources.requests`/`limits` no `deployment.yaml` do app
      relevante (dentro de `apps/<nome-do-app>/`), ajustar o
      `PodMonitoring` em `observability/`.
    - Para incidentes de `OOMKilled` em microsserviços Python com OpenTelemetry e Pyroscope,
-     os recursos mínimos seguros recomendados são `requests.memory: 128Mi` e `limits.memory: 256Mi`.
+     avalie o consumo/pico observado e garanta limites acima da demanda real (ex: `requests.memory: 128Mi`/`256Mi` e `limits.memory: 256Mi`/`512Mi`).
      Substitua o bloco `resources:` existente por completo (não adicione duplicados).
-   - Se a causa raiz for um teste deliberado (ex: alguém chamou
-     manualmente um endpoint de simulação de falha, tipo `/panic`) e não
-     há nada de fato quebrado no código, **não existe fix a propor**.
+   - **Nunca copie valores quebrados do cluster para o Git.** Se o manifesto no Git já estiver saudável (ex: falha injetada apenas em runtime via `kubectl patch` / *configuration drift*) ou se a causa raiz for um teste deliberado sem defeito no código, **não existe fix a propor**.
 4. Se a decisão for "não há fix a propor":
-   - Comente na issue (`gh issue comment ${ISSUE_NUMBER}`) explicando por
-     que nenhuma mudança de código é necessária.
-   - Pare por aqui. Não crie branch nem PR.
+   - Chame `comment_issue` (ou `gh issue comment ${ISSUE_NUMBER}`) explicando por
+     que nenhuma mudança de código é necessária (ex: drift de runtime já ausente na `main`).
+   - Pare por aqui. Não chame `apply_patch` nem `create_git_pr`.
 5. Se a decisão for "existe um fix razoável":
    - Crie uma branch nova: `git checkout -b agent-fix/issue-${ISSUE_NUMBER}`
    - Faça a alteração mínima necessária no(s) arquivo(s) relevante(s)

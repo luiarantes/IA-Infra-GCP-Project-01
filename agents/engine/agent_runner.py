@@ -1,31 +1,129 @@
 #!/usr/bin/env python3
 """
 AIOps Agent Runner Engine
-Motor agnóstico de execução para agentes de Self-Healing (Log Analyzer & PR Creator).
-Suporta inferência local via Ollama (qwen2.5-coder, deepseek-r1, llama3.2) e APIs em nuvem.
-Utiliza apenas a biblioteca padrão do Python (zero dependências externas / zero pip install).
+Motor de execução para agentes de Self-Healing (Log Analyzer, PR Creator & Evaluator).
+Executa inferência privada via Ollama (ex: qwen2.5-coder:7b) utilizando apenas
+a biblioteca padrão do Python (zero dependências externas / zero pip install).
 """
 
-import os
-import sys
-import json
-import base64
 import argparse
+import base64
+import json
+import os
+import re
+import shlex
 import subprocess
-import urllib.request
-import urllib.parse
 import urllib.error
-from typing import Dict, Any, List, Optional
+import urllib.parse
+import urllib.request
+from typing import Any
 
 # Configurações padrão via variáveis de ambiente
-AI_PROVIDER = os.getenv("AIOPS_AI_PROVIDER", "ollama")
+AI_PROVIDER = os.getenv("AIOPS_AI_PROVIDER", "ollama").strip().lower()
 OLLAMA_HOST = os.getenv("AIOPS_OLLAMA_HOST", "http://localhost:11434")
 OLLAMA_MODEL = os.getenv("AIOPS_OLLAMA_MODEL", "qwen2.5-coder:7b")
 PROMETHEUS_URL = os.getenv("AIOPS_PROMETHEUS_URL", "http://localhost:5080/api/default/prometheus")
 LOKI_URL = os.getenv("AIOPS_LOKI_URL", "http://localhost:3100")
 LOCAL_TRACKER = os.getenv("AIOPS_LOCAL_TRACKER", "github")
 AIOPS_ENV = os.getenv("AIOPS_ENV", "gcp")
-WORKSPACE_DIR = os.getenv("AIOPS_WORKSPACE_DIR", os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
+WORKSPACE_DIR = os.path.realpath(
+    os.getenv("AIOPS_WORKSPACE_DIR", os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
+)
+OLLAMA_TIMEOUT = int(os.getenv("AIOPS_OLLAMA_TIMEOUT", "300"))
+
+
+def _resolve_workspace_path(file_path: str) -> str | None:
+    """Resolve um caminho relativo ou absoluto garantindo permanência estrita em WORKSPACE_DIR."""
+    if not file_path:
+        return None
+    candidate = file_path if os.path.isabs(file_path) else os.path.join(WORKSPACE_DIR, file_path)
+    resolved = os.path.realpath(candidate)
+    try:
+        if os.path.commonpath([WORKSPACE_DIR, resolved]) != WORKSPACE_DIR:
+            return None
+    except ValueError:
+        return None
+    return resolved
+
+
+def _load_openobserve_credentials() -> tuple[str, str]:
+    """Obtém credenciais do OpenObserve via env ou dinamicamente via Kubernetes Secret."""
+    oo_user = os.getenv("AIOPS_OO_USER", "").strip()
+    oo_pass = os.getenv("AIOPS_OO_PASS", "").strip()
+    if oo_user and oo_pass:
+        return oo_user, oo_pass
+
+    try:
+        if not oo_user:
+            user_res = subprocess.run(
+                [
+                    "kubectl",
+                    "get",
+                    "secret",
+                    "openobserve-credentials",
+                    "-n",
+                    "observability",
+                    "-o",
+                    "jsonpath={.data.root_user_email}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if user_res.returncode == 0 and user_res.stdout.strip():
+                oo_user = base64.b64decode(user_res.stdout.strip()).decode("utf-8")
+
+        if not oo_pass:
+            pass_res = subprocess.run(
+                [
+                    "kubectl",
+                    "get",
+                    "secret",
+                    "openobserve-credentials",
+                    "-n",
+                    "observability",
+                    "-o",
+                    "jsonpath={.data.root_user_password}",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if pass_res.returncode == 0 and pass_res.stdout.strip():
+                oo_pass = base64.b64decode(pass_res.stdout.strip()).decode("utf-8")
+    except Exception:
+        pass
+
+    return oo_user or "admin@example.com", oo_pass
+
+
+def _extract_tool_call(content: str) -> dict[str, Any] | None:
+    """Extrai o primeiro objeto JSON de chamada de ferramenta (suporta blocos aninhados)."""
+    fenced_matches = re.findall(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL)
+    decoder = json.JSONDecoder()
+
+    for block in fenced_matches:
+        try:
+            parsed = json.loads(block)
+            if isinstance(parsed, dict) and "tool" in parsed:
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+    idx = 0
+    while idx < len(content):
+        brace_pos = content.find("{", idx)
+        if brace_pos == -1:
+            break
+        try:
+            parsed, end_pos = decoder.raw_decode(content, brace_pos)
+            if isinstance(parsed, dict) and "tool" in parsed:
+                return parsed
+            idx = max(end_pos, brace_pos + 1)
+        except json.JSONDecodeError:
+            idx = brace_pos + 1
+
+    return None
 
 
 class ToolRegistry:
@@ -33,19 +131,30 @@ class ToolRegistry:
 
     @staticmethod
     def kubectl_inspect(command: str) -> str:
-        """Executa comandos de leitura do Kubernetes (get, describe, logs, top)."""
-        allowed_verbs = ["get", "describe", "logs", "top", "cluster-info"]
-        parts = command.strip().split()
-        if not parts or parts[0] not in allowed_verbs:
-            return f"Erro: Apenas comandos de leitura {allowed_verbs} são permitidos via kubectl_inspect."
+        """Executa comandos de leitura do Kubernetes (get, describe, logs, top) sem acesso a secrets."""
+        allowed_verbs = {"get", "describe", "logs", "top", "cluster-info"}
         try:
-            full_cmd = ["kubectl"] + parts
+            parts = shlex.split(command.strip())
+        except ValueError as exc:
+            return f"Erro ao interpretar comando kubectl: {exc}"
+
+        if not parts or parts[0] not in allowed_verbs:
+            return f"Erro: Apenas comandos de leitura {sorted(allowed_verbs)} são permitidos via kubectl_inspect."
+
+        blocked_tokens = {"secret", "secrets", "secret/", "secrets/", "--raw"}
+        for token in parts[1:]:
+            lower_tok = token.lower()
+            if lower_tok in blocked_tokens or lower_tok.startswith("secret/") or lower_tok.startswith("secrets/") or lower_tok.startswith("--raw="):
+                return "Erro: Acesso a Secrets ou endpoint --raw não é permitido via kubectl_inspect."
+
+        try:
+            full_cmd = ["kubectl", *parts]
             result = subprocess.run(full_cmd, capture_output=True, text=True, timeout=30)
             if result.returncode != 0:
                 return f"Erro (código {result.returncode}): {result.stderr.strip()}"
             return result.stdout.strip() or "Nenhuma saída retornada."
-        except Exception as e:
-            return f"Exceção ao executar kubectl: {str(e)}"
+        except Exception as exc:
+            return f"Exceção ao executar kubectl: {exc}"
 
     @staticmethod
     def query_prometheus(promql: str) -> str:
@@ -54,11 +163,14 @@ class ToolRegistry:
         url = f"{PROMETHEUS_URL}/api/v1/query?{params}"
         req = urllib.request.Request(url, method="GET")
 
-        # Autenticação se for OpenObserve
         if "5080" in PROMETHEUS_URL:
-            oo_user = os.getenv("AIOPS_OO_USER", "admin@example.com")
-            oo_pass = os.getenv("AIOPS_OO_PASS", "ComplexPassword123#")
-            creds = base64.b64encode(f"{oo_user}:{oo_pass}".encode("utf-8")).decode("utf-8")
+            oo_user, oo_pass = _load_openobserve_credentials()
+            if not oo_pass:
+                return (
+                    "Erro: Credenciais do OpenObserve não encontradas. "
+                    "Configure AIOPS_OO_PASS ou garanta acesso ao Secret openobserve-credentials."
+                )
+            creds = base64.b64encode(f"{oo_user}:{oo_pass}".encode()).decode("utf-8")
             req.add_header("Authorization", f"Basic {creds}")
 
         try:
@@ -75,24 +187,26 @@ class ToolRegistry:
                     val = item.get("value", [None, None])
                     formatted.append(f"Métrica: {metric} -> Valor: {val[1]}")
                 return "\n".join(formatted)
-        except urllib.error.URLError as e:
-            return f"Falha ao consultar Prometheus ({url}): {str(e)}"
-        except Exception as e:
-            return f"Exceção na consulta Prometheus: {str(e)}"
+        except urllib.error.URLError as exc:
+            return f"Falha ao consultar Prometheus ({url}): {exc}"
+        except Exception as exc:
+            return f"Exceção na consulta Prometheus: {exc}"
 
     @staticmethod
     def scrape_pod_metrics(pod_name: str, port: int = 8000, namespace: str = "apps") -> str:
         """Coleta o /metrics diretamente do pod via Kubelet Raw Proxy (zero dependência de backend)."""
-        raw_path = f"/api/v1/namespaces/{namespace}/pods/{pod_name}:{port}/proxy/metrics"
+        if not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", pod_name) or not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", namespace):
+            return "Erro: Nome de pod ou namespace inválido."
+        raw_path = f"/api/v1/namespaces/{namespace}/pods/{pod_name}:{int(port)}/proxy/metrics"
         try:
             cmd = ["kubectl", "get", "--raw", raw_path]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
             if result.returncode != 0:
                 return f"Erro ao coletar métricas do pod {pod_name}: {result.stderr.strip()}"
-            lines = [l for l in result.stdout.splitlines() if not l.startswith("#") and l.strip()]
+            lines = [line for line in result.stdout.splitlines() if not line.startswith("#") and line.strip()]
             return "\n".join(lines[:60]) or "Nenhuma métrica encontrada."
-        except Exception as e:
-            return f"Exceção no Kubelet proxy: {str(e)}"
+        except Exception as exc:
+            return f"Exceção no Kubelet proxy: {exc}"
 
     @staticmethod
     def query_loki_logs(query: str, limit: int = 50) -> str:
@@ -109,28 +223,28 @@ class ToolRegistry:
                 if not streams:
                     return "Nenhum log encontrado para a query."
                 logs = []
-                for s in streams:
-                    stream_labels = s.get("stream", {})
-                    for entry in s.get("values", []):
+                for stream in streams:
+                    stream_labels = stream.get("stream", {})
+                    for entry in stream.get("values", []):
                         line = entry[1]
                         logs.append(f"[{stream_labels.get('service_name', 'app')}] {line.strip()}")
                 return "\n".join(logs[-limit:])
-        except Exception as e:
-            return f"Falha ao consultar Loki: {str(e)}"
+        except Exception as exc:
+            return f"Falha ao consultar Loki: {exc}"
 
     @staticmethod
     def read_file(file_path: str) -> str:
-        """Lê o conteúdo de um arquivo do repositório."""
-        abs_path = os.path.normpath(os.path.join(WORKSPACE_DIR, file_path))
-        if not abs_path.startswith(WORKSPACE_DIR):
+        """Lê o conteúdo de um arquivo dentro do workspace do repositório."""
+        abs_path = _resolve_workspace_path(file_path)
+        if not abs_path:
             return "Erro: Caminho fora do workspace permitido."
-        if not os.path.exists(abs_path):
+        if not os.path.isfile(abs_path):
             return f"Erro: Arquivo {file_path} não encontrado."
         try:
-            with open(abs_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except Exception as e:
-            return f"Erro ao ler arquivo: {str(e)}"
+            with open(abs_path, encoding="utf-8") as handle:
+                return handle.read()
+        except Exception as exc:
+            return f"Erro ao ler arquivo: {exc}"
 
     @staticmethod
     def apply_patch(file_path: str, new_content: str) -> str:
@@ -138,17 +252,19 @@ class ToolRegistry:
         norm_path = os.path.normpath(file_path)
         if not (norm_path.startswith("apps/") or norm_path.startswith("observability/")):
             return "Erro: Alterações permitidas estritamente em apps/ ou observability/."
-        abs_path = os.path.normpath(os.path.join(WORKSPACE_DIR, norm_path))
+        abs_path = _resolve_workspace_path(norm_path)
+        if not abs_path:
+            return "Erro: Caminho fora do workspace permitido."
         try:
             os.makedirs(os.path.dirname(abs_path), exist_ok=True)
-            with open(abs_path, "w", encoding="utf-8") as f:
-                f.write(new_content)
+            with open(abs_path, "w", encoding="utf-8") as handle:
+                handle.write(new_content)
             return f"Sucesso: Arquivo {file_path} atualizado com sucesso."
-        except Exception as e:
-            return f"Erro ao gravar arquivo: {str(e)}"
+        except Exception as exc:
+            return f"Erro ao gravar arquivo: {exc}"
 
     @staticmethod
-    def _normalize_labels(labels: Any, default_label: str) -> List[str]:
+    def _normalize_labels(labels: Any, default_label: str) -> list[str]:
         if isinstance(labels, str):
             res = [x.strip() for x in labels.split(",") if x.strip()]
         elif isinstance(labels, (list, tuple)):
@@ -168,47 +284,82 @@ class ToolRegistry:
         if LOCAL_TRACKER == "file":
             return ToolRegistry.create_issue_local_fallback(title, body, norm_labels, "Modo file configurado")
         try:
-            for l in norm_labels:
-                subprocess.run(["gh", "label", "create", l, "--force"], cwd=WORKSPACE_DIR, capture_output=True)
+            for label in norm_labels:
+                subprocess.run(["gh", "label", "create", label, "--force"], cwd=WORKSPACE_DIR, capture_output=True)
 
             cmd = ["gh", "issue", "create", "--title", title, "--body", body]
-            for l in norm_labels:
-                cmd.extend(["--label", l])
+            for label in norm_labels:
+                cmd.extend(["--label", label])
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=WORKSPACE_DIR)
             if res.returncode != 0:
                 return ToolRegistry.create_issue_local_fallback(title, body, norm_labels, res.stderr)
             return f"GitHub Issue criada com sucesso: {res.stdout.strip()}"
-        except Exception as e:
-            return ToolRegistry.create_issue_local_fallback(title, body, norm_labels, str(e))
+        except Exception as exc:
+            return ToolRegistry.create_issue_local_fallback(title, body, norm_labels, str(exc))
 
     @staticmethod
-    def create_issue_local_fallback(title: str, body: str, labels: List[str], err: str) -> str:
+    def create_issue_local_fallback(title: str, body: str, labels: list[str], err: str) -> str:
         findings_dir = os.path.join(WORKSPACE_DIR, "agents/findings")
         os.makedirs(findings_dir, exist_ok=True)
-        issue_id = len(os.listdir(findings_dir)) + 1
+        existing_ids = []
+        for entry in os.listdir(findings_dir):
+            match = re.fullmatch(r"issue-(\d+)\.md", entry)
+            if match:
+                existing_ids.append(int(match.group(1)))
+        issue_id = max(existing_ids, default=0) + 1
         issue_file = os.path.join(findings_dir, f"issue-{issue_id}.md")
-        with open(issue_file, "w", encoding="utf-8") as f:
-            f.write(f"# {title}\n\n**Labels**: {', '.join(labels)}\n\n{body}\n")
+        with open(issue_file, "w", encoding="utf-8") as handle:
+            handle.write(f"# {title}\n\n**Labels**: {', '.join(labels)}\n\n{body}\n")
         return f"Issue registrada localmente em: {issue_file} (ID: {issue_id}). [Info: {err.strip()}]"
 
     @staticmethod
-    def calculate_risk_score(diff_text: str, modified_files: List[str]) -> tuple:
-        """Calcula um score determinístico de risco (0-100) para triagem humana do PR."""
+    def comment_issue(issue_number: int, body: str) -> str:
+        """Registra um comentário técnico na Issue (usado quando não há alteração necessária no Git)."""
+        if LOCAL_TRACKER != "file":
+            try:
+                res = subprocess.run(
+                    ["gh", "issue", "comment", str(issue_number), "--body", body],
+                    cwd=WORKSPACE_DIR,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                if res.returncode == 0:
+                    return f"Comentário registrado com sucesso na Issue #{issue_number}."
+            except Exception:
+                pass
+
+        local_file = os.path.join(WORKSPACE_DIR, f"agents/findings/issue-{issue_number}.md")
+        os.makedirs(os.path.dirname(local_file), exist_ok=True)
+        with open(local_file, "a", encoding="utf-8") as handle:
+            handle.write(f"\n---\n## Comentário do Agente\n\n{body}\n")
+        return f"Comentário registrado localmente em: {local_file} (Issue #{issue_number})."
+
+    @staticmethod
+    def calculate_risk_score(diff_text: str, modified_files: list[str], untracked_lines: int = 0) -> tuple[int, str, str]:
+        """Calcula um score determinístico de risco (0-100) analisando apenas linhas alteradas."""
         file_type_score = 10
         file_desc = "Manifestos declarativos (.yaml/.json)"
         if any(f.endswith(".py") for f in modified_files):
             file_type_score = 40
             file_desc = "Código-fonte executável Python (.py)"
 
+        changed_lines = [
+            line[1:]
+            for line in diff_text.splitlines()
+            if (line.startswith("+") or line.startswith("-"))
+            and not (line.startswith("+++") or line.startswith("---"))
+        ]
+        changed_lower = "\n".join(changed_lines).lower()
+
         nature_score = 15
         nature_desc = "Configuração Geral"
-        diff_lower = diff_text.lower()
-        if any(term in diff_lower for term in ["resources:", "limits:", "requests:", "livenessprobe:", "readinessprobe:", "startupprobe:"]):
-            nature_score = 10
-            nature_desc = "Ajuste Operacional de Recursos ou Healthcheck Probes"
-        elif any(term in diff_lower for term in ["env:", "command:", "args:", "volumemounts:", "volumes:", "image:"]):
+        if any(term in changed_lower for term in ["env:", "command:", "args:", "volumemounts:", "volumes:", "image:"]):
             nature_score = 25
             nature_desc = "Alteração Estrutural de Runtime (Env / Volumes / Imagem)"
+        elif any(term in changed_lower for term in ["resources:", "limits:", "requests:", "livenessprobe:", "readinessprobe:", "startupprobe:", "periodseconds:", "memory:", "cpu:"]):
+            nature_score = 10
+            nature_desc = "Ajuste Operacional de Recursos ou Healthcheck Probes"
 
         service_score = 15
         service_desc = "Serviço Padrão"
@@ -226,7 +377,7 @@ class ToolRegistry:
             service_score = 10
             service_desc = "Downstream Helper Service"
 
-        diff_lines = len([l for l in diff_text.splitlines() if (l.startswith("+") or l.startswith("-")) and not (l.startswith("+++") or l.startswith("---"))])
+        diff_lines = len(changed_lines) + untracked_lines
         if diff_lines <= 10:
             diff_score = 5
             diff_desc = f"{diff_lines} linhas alteradas (Diff Mínimo)"
@@ -267,17 +418,45 @@ class ToolRegistry:
 
     @staticmethod
     def create_git_pr(branch_name: str, commit_msg: str, pr_title: str, pr_body: str, labels: Any) -> str:
-        """Cria uma branch git, commita o arquivo corrigido e abre PR com score de risco."""
+        """Cria uma branch git, commita o arquivo corrigido e abre PR com score de risco (sem [skip ci])."""
         norm_labels = ToolRegistry._normalize_labels(labels, "agent-fix")
         try:
-            status = subprocess.run(["git", "status", "--porcelain", "apps/", "observability/"], cwd=WORKSPACE_DIR, capture_output=True, text=True)
+            status = subprocess.run(
+                ["git", "status", "--porcelain", "apps/", "observability/"],
+                cwd=WORKSPACE_DIR,
+                capture_output=True,
+                text=True,
+            )
             if not status.stdout.strip():
-                return "Erro: Nenhum arquivo foi modificado em apps/ ou observability/. Você DEVE chamar 'read_file' e depois 'apply_patch' para alterar o arquivo antes de chamar 'create_git_pr'."
+                return (
+                    "Erro: Nenhum arquivo foi modificado em apps/ ou observability/. "
+                    "Chame 'read_file' e 'apply_patch' antes de 'create_git_pr', ou use 'comment_issue' "
+                    "se nenhuma alteração no Git for necessária."
+                )
 
-            # Captura o diff para cálculo do score determinístico de risco
-            diff_res = subprocess.run(["git", "diff", "apps/", "observability/"], cwd=WORKSPACE_DIR, capture_output=True, text=True)
-            mod_files = [line.strip().split()[-1] for line in status.stdout.strip().splitlines() if line.strip()]
-            score, risk_label, risk_report = ToolRegistry.calculate_risk_score(diff_res.stdout, mod_files)
+            diff_res = subprocess.run(
+                ["git", "diff", "apps/", "observability/"],
+                cwd=WORKSPACE_DIR,
+                capture_output=True,
+                text=True,
+            )
+            status_lines = [line for line in status.stdout.splitlines() if line.strip()]
+            mod_files = [line[3:].strip() for line in status_lines]
+
+            untracked_lines = 0
+            for line in status_lines:
+                if line.startswith("??"):
+                    rel_file = line[3:].strip()
+                    abs_file = _resolve_workspace_path(rel_file)
+                    if abs_file and os.path.isfile(abs_file):
+                        with open(abs_file, encoding="utf-8", errors="ignore") as handle:
+                            untracked_lines += sum(1 for _ in handle)
+
+            score, risk_label, risk_report = ToolRegistry.calculate_risk_score(
+                diff_res.stdout,
+                mod_files,
+                untracked_lines=untracked_lines,
+            )
 
             if risk_label not in norm_labels:
                 norm_labels.append(risk_label)
@@ -286,200 +465,310 @@ class ToolRegistry:
 
             subprocess.run(["git", "checkout", "-B", branch_name], cwd=WORKSPACE_DIR, check=True, capture_output=True)
             subprocess.run(["git", "add", "apps/", "observability/"], cwd=WORKSPACE_DIR, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", f"{commit_msg} [skip ci]"], cwd=WORKSPACE_DIR, check=True, capture_output=True)
-            
+            subprocess.run(["git", "commit", "-m", commit_msg], cwd=WORKSPACE_DIR, check=True, capture_output=True)
+
             if LOCAL_TRACKER == "file":
                 return f"Branch {branch_name} criada e commitada com sucesso no Git local (modo offline ativo). Score de risco: {score} ({risk_label})."
 
-            push_res = subprocess.run(["git", "push", "-u", "origin", branch_name, "--force"], cwd=WORKSPACE_DIR, capture_output=True, text=True)
+            push_res = subprocess.run(
+                ["git", "push", "-u", "origin", branch_name, "--force"],
+                cwd=WORKSPACE_DIR,
+                capture_output=True,
+                text=True,
+            )
             if push_res.returncode != 0:
                 return f"Branch {branch_name} commitada localmente. Push remoto indisponível: {push_res.stderr.strip()}"
 
-            for l in norm_labels:
-                subprocess.run(["gh", "label", "create", l, "--force"], cwd=WORKSPACE_DIR, capture_output=True)
+            for label in norm_labels:
+                subprocess.run(["gh", "label", "create", label, "--force"], cwd=WORKSPACE_DIR, capture_output=True)
 
             pr_cmd = ["gh", "pr", "create", "--title", pr_title, "--body", full_pr_body]
-            for l in norm_labels:
-                pr_cmd.extend(["--label", l])
+            for label in norm_labels:
+                pr_cmd.extend(["--label", label])
             pr_res = subprocess.run(pr_cmd, cwd=WORKSPACE_DIR, capture_output=True, text=True)
             if pr_res.returncode != 0:
                 if "already exists" in pr_res.stderr.lower():
                     return f"Branch atualizada e commit enviado para o PR existente ({branch_name}). Score de risco: {score} ({risk_label})."
                 return f"Branch enviada. PR via gh retornou: {pr_res.stderr.strip()}"
             return f"Pull Request criado com sucesso: {pr_res.stdout.strip()} [Score de risco: {score} ({risk_label})]"
-        except Exception as e:
-            return f"Falha na automação Git/PR: {str(e)}"
+        except Exception as exc:
+            return f"Falha na automação Git/PR: {exc}"
 
     @staticmethod
     def view_issue(issue_number: int) -> str:
         """Lê o conteúdo de uma GitHub Issue ou arquivo local de finding."""
-        try:
-            res = subprocess.run(["gh", "issue", "view", str(issue_number)], cwd=WORKSPACE_DIR, capture_output=True, text=True, timeout=15)
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        except Exception:
-            pass
+        if LOCAL_TRACKER != "file":
+            try:
+                res = subprocess.run(
+                    ["gh", "issue", "view", str(issue_number)],
+                    cwd=WORKSPACE_DIR,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+            except Exception:
+                pass
         local_file = os.path.join(WORKSPACE_DIR, f"agents/findings/issue-{issue_number}.md")
-        if os.path.exists(local_file):
-            with open(local_file, "r", encoding="utf-8") as f:
-                return f.read()
+        if os.path.isfile(local_file):
+            with open(local_file, encoding="utf-8") as handle:
+                return handle.read()
         return f"Issue #{issue_number} não encontrada."
 
     @staticmethod
     def view_ground_truth(file_path: str = "") -> str:
-        """Lê o gabarito (Ground Truth) seguro gerado pelo injetor de caos."""
-        target_path = file_path if file_path else os.path.join(WORKSPACE_DIR, "chaos-test/.ground-truth/ground-truth.json")
-        if not os.path.exists(target_path):
+        """Lê o gabarito (Ground Truth) seguro gerado pelo injetor de caos dentro do workspace."""
+        default_gt = "chaos-test/.ground-truth/ground-truth.json"
+        target_path = _resolve_workspace_path(file_path or default_gt)
+        if not target_path:
+            return "Erro: Caminho de ground-truth fora do workspace permitido."
+        if not os.path.isfile(target_path):
             return "Erro: Nenhum arquivo de gabarito (ground-truth.json) encontrado. Execute o injetor de caos primeiro."
         try:
-            with open(target_path, "r", encoding="utf-8") as f:
-                return f.read()
-        except Exception as e:
-            return f"Erro ao ler ground-truth: {str(e)}"
+            with open(target_path, encoding="utf-8") as handle:
+                return handle.read()
+        except Exception as exc:
+            return f"Erro ao ler ground-truth: {exc}"
 
     @staticmethod
     def view_pull_request(pr_number: int) -> str:
         """Lê o título, descrição, labels e diff de um Pull Request para auditoria."""
         try:
-            res = subprocess.run(["gh", "pr", "view", str(pr_number)], cwd=WORKSPACE_DIR, capture_output=True, text=True, timeout=15)
-            diff_res = subprocess.run(["gh", "pr", "diff", str(pr_number)], cwd=WORKSPACE_DIR, capture_output=True, text=True, timeout=15)
+            res = subprocess.run(
+                ["gh", "pr", "view", str(pr_number)],
+                cwd=WORKSPACE_DIR,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            diff_res = subprocess.run(
+                ["gh", "pr", "diff", str(pr_number)],
+                cwd=WORKSPACE_DIR,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
             out = res.stdout.strip()
             if diff_res.returncode == 0 and diff_res.stdout.strip():
                 out += f"\n\n--- Diff do PR #{pr_number} ---\n{diff_res.stdout.strip()}"
             return out or f"PR #{pr_number} não retornou dados."
-        except Exception as e:
-            return f"Erro ao consultar PR #{pr_number}: {str(e)}"
+        except Exception as exc:
+            return f"Erro ao consultar PR #{pr_number}: {exc}"
 
     @staticmethod
     def publish_scorecard(issue_number: int, scorecard_markdown: str) -> str:
         """Publica o Chaos Scorecard como comentário na Issue ou arquivo local de auditoria."""
-        try:
-            res = subprocess.run(["gh", "issue", "comment", str(issue_number), "--body", scorecard_markdown], cwd=WORKSPACE_DIR, capture_output=True, text=True)
-            if res.returncode == 0:
-                return f"Scorecard publicado com sucesso como comentário na Issue #{issue_number}."
-        except Exception:
-            pass
+        if LOCAL_TRACKER != "file":
+            try:
+                res = subprocess.run(
+                    ["gh", "issue", "comment", str(issue_number), "--body", scorecard_markdown],
+                    cwd=WORKSPACE_DIR,
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                if res.returncode == 0:
+                    return f"Scorecard publicado com sucesso como comentário na Issue #{issue_number}."
+            except Exception:
+                pass
         out_file = os.path.join(WORKSPACE_DIR, f"agents/findings/scorecard-issue-{issue_number}.md")
         os.makedirs(os.path.dirname(out_file), exist_ok=True)
-        with open(out_file, "w", encoding="utf-8") as f:
-            f.write(scorecard_markdown)
+        with open(out_file, "w", encoding="utf-8") as handle:
+            handle.write(scorecard_markdown)
         return f"Scorecard publicado localmente em: {out_file} (Issue #{issue_number})."
 
 
 TOOLS_SCHEMA = [
     {
         "name": "view_issue",
-        "description": "Lê o título, corpo, labels e diagnóstico completo de uma Issue (ex: issue_number=14).",
-        "parameters": {"type": "object", "properties": {"issue_number": {"type": "integer"}}, "required": ["issue_number"]}
+        "description": "Lê o título, corpo, labels e diagnóstico completo de uma Issue (ex: issue_number=29).",
+        "parameters": {"type": "object", "properties": {"issue_number": {"type": "integer"}}, "required": ["issue_number"]},
+    },
+    {
+        "name": "comment_issue",
+        "description": "Comenta na Issue sem alterar o repositório Git (use quando o manifesto Git já estiver saudável ou houver apenas drift em runtime).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "issue_number": {"type": "integer"},
+                "body": {"type": "string"},
+            },
+            "required": ["issue_number", "body"],
+        },
     },
     {
         "name": "kubectl_inspect",
-        "description": "Executa comandos de leitura no cluster K8s. Argumentos permitidos: get pods, describe pod <nome>, logs <nome>, top pod.",
-        "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+        "description": "Executa comandos de leitura no cluster K8s (ex: 'get pods -n apps -o wide', 'describe pod <nome> -n apps', 'logs <nome> -n apps --previous', 'top pod -n apps').",
+        "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]},
     },
     {
         "name": "query_prometheus",
         "description": "Consulta métricas na API Prometheus/OpenObserve via PromQL (ex: taxa de 5xx, latência, CPU).",
-        "parameters": {"type": "object", "properties": {"promql": {"type": "string"}}, "required": ["promql"]}
+        "parameters": {"type": "object", "properties": {"promql": {"type": "string"}}, "required": ["promql"]},
     },
     {
         "name": "scrape_pod_metrics",
         "description": "Coleta o /metrics instantâneo do pod via Kubelet Proxy sem depender de banco de métricas.",
-        "parameters": {"type": "object", "properties": {"pod_name": {"type": "string"}, "port": {"type": "integer"}, "namespace": {"type": "string"}}, "required": ["pod_name"]}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "pod_name": {"type": "string"},
+                "port": {"type": "integer"},
+                "namespace": {"type": "string"},
+            },
+            "required": ["pod_name"],
+        },
     },
     {
         "name": "query_loki_logs",
         "description": "Consulta logs estruturados no Loki com LogQL (ex: '{service_name=\"service-api\"} |= \"error\"').",
-        "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["query"]}
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}, "limit": {"type": "integer"}},
+            "required": ["query"],
+        },
     },
     {
         "name": "read_file",
         "description": "Lê o conteúdo de um arquivo do repositório (ex: 'apps/service-api/deployment.yaml').",
-        "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]}
+        "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]},
     },
     {
         "name": "apply_patch",
         "description": "Aplica conteúdo corrigido em um arquivo permitido (dentro de apps/ ou observability/).",
-        "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}, "new_content": {"type": "string"}}, "required": ["file_path", "new_content"]}
+        "parameters": {
+            "type": "object",
+            "properties": {"file_path": {"type": "string"}, "new_content": {"type": "string"}},
+            "required": ["file_path", "new_content"],
+        },
     },
     {
         "name": "create_issue",
         "description": "Abre uma Issue formal de achado de observabilidade com título, diagnóstico e labels.",
-        "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "body": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}}, "required": ["title", "body", "labels"]}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+                "labels": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["title", "body", "labels"],
+        },
     },
     {
         "name": "create_git_pr",
         "description": "Cria branch Git, commita o arquivo corrigido e abre um Pull Request (agent-fix).",
-        "parameters": {"type": "object", "properties": {"branch_name": {"type": "string"}, "commit_msg": {"type": "string"}, "pr_title": {"type": "string"}, "pr_body": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}}, "required": ["branch_name", "commit_msg", "pr_title", "pr_body", "labels"]}
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "branch_name": {"type": "string"},
+                "commit_msg": {"type": "string"},
+                "pr_title": {"type": "string"},
+                "pr_body": {"type": "string"},
+                "labels": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["branch_name", "commit_msg", "pr_title", "pr_body", "labels"],
+        },
     },
     {
         "name": "view_ground_truth",
         "description": "Lê o gabarito oficial e parâmetros da injeção de caos (Ground Truth) para auditoria.",
-        "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": []}
+        "parameters": {"type": "object", "properties": {"file_path": {"type": "string"}}, "required": []},
     },
     {
         "name": "view_pull_request",
         "description": "Lê detalhes e diff completo de um Pull Request para auditoria de patch.",
-        "parameters": {"type": "object", "properties": {"pr_number": {"type": "integer"}}, "required": ["pr_number"]}
+        "parameters": {"type": "object", "properties": {"pr_number": {"type": "integer"}}, "required": ["pr_number"]},
     },
     {
         "name": "publish_scorecard",
         "description": "Publica o relatório final de auditoria (Chaos Scorecard) com nota de resiliência e acurácia.",
-        "parameters": {"type": "object", "properties": {"issue_number": {"type": "integer"}, "scorecard_markdown": {"type": "string"}}, "required": ["issue_number", "scorecard_markdown"]}
-    }
+        "parameters": {
+            "type": "object",
+            "properties": {"issue_number": {"type": "integer"}, "scorecard_markdown": {"type": "string"}},
+            "required": ["issue_number", "scorecard_markdown"],
+        },
+    },
 ]
 
 
-def execute_tool(name: str, args: Dict[str, Any]) -> str:
+def _parse_positive_int(value: Any, field_name: str) -> int | None:
+    if value is None or str(value).strip() == "":
+        return None
+    cleaned = str(value).strip().lstrip("#")
+    if not cleaned.isdigit() or int(cleaned) <= 0:
+        return None
+    return int(cleaned)
+
+
+def execute_tool(name: str, args: dict[str, Any]) -> str:
     """Despacha a chamada para a ferramenta correspondente."""
-    if name in ["view_issue", "gh issue view", "gh_issue_view"]:
-        num = args.get("issue_number") or args.get("issue") or args.get("number", 14)
-        try:
-            return ToolRegistry.view_issue(int(str(num).replace("#", "")))
-        except Exception:
-            return ToolRegistry.view_issue(14)
-    elif name == "kubectl_inspect":
+    if name in ("view_issue", "gh issue view", "gh_issue_view"):
+        issue_num = _parse_positive_int(args.get("issue_number") or args.get("issue") or args.get("number"), "issue_number")
+        if issue_num is None:
+            return "Erro: parâmetro inteiro positivo 'issue_number' é obrigatório para view_issue."
+        return ToolRegistry.view_issue(issue_num)
+    if name == "comment_issue":
+        issue_num = _parse_positive_int(args.get("issue_number") or args.get("issue") or args.get("number"), "issue_number")
+        if issue_num is None:
+            return "Erro: parâmetro inteiro positivo 'issue_number' é obrigatório para comment_issue."
+        return ToolRegistry.comment_issue(issue_num, args.get("body", ""))
+    if name == "kubectl_inspect":
         return ToolRegistry.kubectl_inspect(args.get("command", ""))
-    elif name == "query_prometheus":
+    if name == "query_prometheus":
         return ToolRegistry.query_prometheus(args.get("promql", ""))
-    elif name == "scrape_pod_metrics":
-        return ToolRegistry.scrape_pod_metrics(args.get("pod_name", ""), args.get("port", 8000), args.get("namespace", "apps"))
-    elif name == "query_loki_logs":
+    if name == "scrape_pod_metrics":
+        return ToolRegistry.scrape_pod_metrics(
+            args.get("pod_name", ""),
+            args.get("port", 8000),
+            args.get("namespace", "apps"),
+        )
+    if name == "query_loki_logs":
         return ToolRegistry.query_loki_logs(args.get("query", ""), args.get("limit", 50))
-    elif name == "read_file":
+    if name == "read_file":
         return ToolRegistry.read_file(args.get("file_path", ""))
-    elif name == "apply_patch":
+    if name == "apply_patch":
         return ToolRegistry.apply_patch(args.get("file_path", ""), args.get("new_content", ""))
-    elif name == "create_issue":
+    if name == "create_issue":
         return ToolRegistry.create_issue(args.get("title", ""), args.get("body", ""), args.get("labels", []))
-    elif name == "create_git_pr":
-        return ToolRegistry.create_git_pr(args.get("branch_name", ""), args.get("commit_msg", ""), args.get("pr_title", ""), args.get("pr_body", ""), args.get("labels", []))
-    elif name == "view_ground_truth":
+    if name == "create_git_pr":
+        return ToolRegistry.create_git_pr(
+            args.get("branch_name", ""),
+            args.get("commit_msg", ""),
+            args.get("pr_title", ""),
+            args.get("pr_body", ""),
+            args.get("labels", []),
+        )
+    if name == "view_ground_truth":
         return ToolRegistry.view_ground_truth(args.get("file_path", ""))
-    elif name == "view_pull_request":
-        pr_num = args.get("pr_number") or args.get("pr") or args.get("number", 1)
-        try:
-            return ToolRegistry.view_pull_request(int(str(pr_num).replace("#", "")))
-        except Exception:
-            return ToolRegistry.view_pull_request(1)
-    elif name == "publish_scorecard":
-        issue_num = args.get("issue_number") or args.get("issue") or 1
-        return ToolRegistry.publish_scorecard(int(str(issue_num).replace("#", "")), args.get("scorecard_markdown", ""))
+    if name == "view_pull_request":
+        pr_num = _parse_positive_int(args.get("pr_number") or args.get("pr") or args.get("number"), "pr_number")
+        if pr_num is None:
+            return "Erro: parâmetro inteiro positivo 'pr_number' é obrigatório para view_pull_request."
+        return ToolRegistry.view_pull_request(pr_num)
+    if name == "publish_scorecard":
+        issue_num = _parse_positive_int(args.get("issue_number") or args.get("issue"), "issue_number")
+        if issue_num is None:
+            return "Erro: parâmetro inteiro positivo 'issue_number' é obrigatório para publish_scorecard."
+        return ToolRegistry.publish_scorecard(issue_num, args.get("scorecard_markdown", ""))
     return f"Ferramenta desconhecida: {name}"
 
 
-OLLAMA_TIMEOUT = int(os.getenv("AIOPS_OLLAMA_TIMEOUT", "300"))
+def call_ollama(messages: list[dict[str, Any]]) -> dict[str, Any]:
+    """Chama a API OpenAI-compatível do Ollama local via urllib."""
+    if AI_PROVIDER != "ollama":
+        raise RuntimeError(
+            f"Provedor '{AI_PROVIDER}' não suportado pelo agent_runner.py. "
+            "Este motor opera exclusivamente com AIOPS_AI_PROVIDER=ollama."
+        )
 
-
-def call_ollama(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Chama a API do Ollama local via urllib."""
     url = f"{OLLAMA_HOST}/v1/chat/completions"
     payload = {
         "model": OLLAMA_MODEL,
         "messages": messages,
         "temperature": 0.1,
         "stream": False,
-        "keep_alive": "30m"
     }
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
@@ -488,16 +777,20 @@ def call_ollama(messages: List[Dict[str, Any]]) -> Dict[str, Any]:
             if resp.status != 200:
                 raise RuntimeError(f"Falha na API do Ollama ({resp.status}): {resp.read().decode('utf-8')}")
             return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"Não foi possível conectar ao Ollama em {OLLAMA_HOST}. Verifique se o container está rodando ('make local-aiops-ollama-up'). Detalhe: {e}")
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"Não foi possível conectar ao Ollama em {OLLAMA_HOST}. "
+            "Verifique se o container está rodando ('make local-aiops-ollama-up'). "
+            f"Detalhe: {exc}"
+        ) from exc
 
 
 def run_agent_loop(role: str, system_prompt: str, user_instruction: str, max_turns: int = 10) -> str:
-    """Executa o loop ReAct do agente interagindo com o modelo de IA."""
+    """Executa o loop ReAct do agente interagindo com o modelo local no Ollama."""
     role_tool_names = {
         "log-analyzer": ["kubectl_inspect", "query_prometheus", "scrape_pod_metrics", "query_loki_logs", "create_issue"],
-        "pr-creator": ["view_issue", "read_file", "apply_patch", "create_git_pr"],
-        "evaluator": ["view_ground_truth", "view_issue", "view_pull_request", "read_file", "publish_scorecard"]
+        "pr-creator": ["view_issue", "read_file", "apply_patch", "create_git_pr", "comment_issue"],
+        "evaluator": ["view_ground_truth", "view_issue", "view_pull_request", "read_file", "publish_scorecard"],
     }.get(role, [t["name"] for t in TOOLS_SCHEMA])
 
     active_tools = [t for t in TOOLS_SCHEMA if t["name"] in role_tool_names]
@@ -513,15 +806,15 @@ Para executar uma ferramenta técnica, responda com um bloco JSON EXATAMENTE nes
   "arguments": {{ "param1": "valor" }}
 }}
 ```
-Importante: execute primeiro as ferramentas de inspeção necessárias para diagnosticar a causa-raiz com dados reais. Ao concluir o diagnóstico, chame 'create_issue' (para log-analyzer), 'create_git_pr' (para pr-creator) ou 'publish_scorecard' (para evaluator).
+Importante: execute primeiro as ferramentas de inspeção necessárias para diagnosticar a causa-raiz com dados reais. Ao concluir, chame 'create_issue' (log-analyzer), 'create_git_pr' ou 'comment_issue' (pr-creator), ou 'publish_scorecard' (evaluator).
 """
     messages = [
         {"role": "system", "content": system_prompt + "\n\n" + tools_prompt},
-        {"role": "user", "content": user_instruction}
+        {"role": "user", "content": user_instruction},
     ]
 
     print(f"🤖 Iniciando Agente AIOps [{role} | Modelo: {OLLAMA_MODEL} via {AI_PROVIDER}]...")
-    tool_call_history: List[str] = []
+    tool_call_history: list[str] = []
 
     for turn in range(1, max_turns + 1):
         print(f"\n--- [Turno {turn}/{max_turns}] Consultando Modelo ---")
@@ -530,47 +823,34 @@ Importante: execute primeiro as ferramentas de inspeção necessárias para diag
         messages.append({"role": "assistant", "content": content})
         print(f"Resposta do Modelo:\n{content}\n")
 
-        # Procura chamada de ferramenta no output (robusto a ```json, ``` ou JSON puro)
-        tool_call = None
-        import re
-        json_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", content, re.DOTALL)
-        if json_match:
-            try:
-                parsed = json.loads(json_match.group(1))
-                if "tool" in parsed:
-                    tool_call = parsed
-            except Exception:
-                pass
-
-        if not tool_call:
-            # Fallback para busca de objeto JSON puro contendo "tool"
-            raw_match = re.search(r'(\{\s*"tool"\s*:\s*"[^"]+".*?\})', content, re.DOTALL)
-            if raw_match:
-                try:
-                    parsed = json.loads(raw_match.group(1))
-                    if "tool" in parsed:
-                        tool_call = parsed
-                except Exception:
-                    pass
-
+        tool_call = _extract_tool_call(content)
         if not tool_call:
             print("✅ Agente finalizou a execução.")
             return content
 
-        tool_name = tool_call.get("tool")
+        tool_name = str(tool_call.get("tool", ""))
         tool_args = tool_call.get("arguments", {})
-        print(f"⚡ Executando ferramenta: {tool_name} com {tool_args}")
-        obs = execute_tool(tool_name, tool_args)
-        print(f"📊 Observação retornada ({len(obs)} caracteres):\n{obs[:400]}...")
+        if not isinstance(tool_args, dict):
+            tool_args = {}
+
+        if tool_name not in role_tool_names:
+            obs = f"Erro: Ferramenta '{tool_name}' não está autorizada para o papel '{role}'."
+        else:
+            print(f"⚡ Executando ferramenta: {tool_name} com {tool_args}")
+            obs = execute_tool(tool_name, tool_args)
+            print(f"📊 Observação retornada ({len(obs)} caracteres):\n{obs[:400]}...")
 
         # Ações terminais: encerram o ciclo apenas se concluídas com sucesso real
-        if tool_name == "create_issue" and ("Issue" in obs) and ("Falha" not in obs and "Erro" not in obs):
+        if tool_name == "create_issue" and "Issue" in obs and "Falha" not in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
             return obs
-        if tool_name == "create_git_pr" and ("Pull Request criado" in obs or "Branch" in obs) and ("Falha" not in obs and "Erro" not in obs):
+        if tool_name == "create_git_pr" and ("Pull Request criado" in obs or "Branch" in obs) and "Falha" not in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
             return obs
-        if tool_name == "publish_scorecard" and ("Scorecard" in obs) and ("Falha" not in obs and "Erro" not in obs):
+        if tool_name == "comment_issue" and "Comentário registrado" in obs and "Erro" not in obs:
+            print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
+            return obs
+        if tool_name == "publish_scorecard" and "Scorecard" in obs and "Falha" not in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
             return obs
 
@@ -578,22 +858,31 @@ Importante: execute primeiro as ferramentas de inspeção necessárias para diag
         tool_call_sig = f"{tool_name}:{json.dumps(tool_args, sort_keys=True)}"
         if tool_call_history.count(tool_call_sig) >= 1:
             if role == "log-analyzer":
-                obs += "\n\n⚠️ ATENÇÃO: Você repetiu a mesma chamada de ferramenta anterior. Você já possui evidências suficientes. Formule agora sua conclusão e chame a ferramenta 'create_issue' com title, body detalhado (RCA) e labels."
+                obs += (
+                    "\n\n⚠️ ATENÇÃO: Você repetiu a mesma chamada de ferramenta anterior. "
+                    "Você já possui evidências suficientes. Formule agora sua conclusão e chame "
+                    "'create_issue' com title, body detalhado (RCA) e labels."
+                )
             elif role == "pr-creator":
-                obs += "\n\n⚠️ ATENÇÃO: Chamada repetida. Se os arquivos já foram lidos, aplique a correção via 'apply_patch' e crie o Pull Request com 'create_git_pr'."
+                obs += (
+                    "\n\n⚠️ ATENÇÃO: Chamada repetida. Se houver correção real no manifesto Git, "
+                    "use 'apply_patch' e 'create_git_pr'. Se o manifesto Git já estiver saudável, "
+                    "use 'comment_issue' explicando o diagnóstico."
+                )
         elif role == "log-analyzer" and turn >= 3:
-            obs += "\n\n[ORIENTAÇÃO]: Dados de diagnóstico e inspeção foram coletados com sucesso. Prossiga para abrir a Issue de achado chamando a ferramenta 'create_issue' (com title, body contendo RCA e labels)."
+            obs += (
+                "\n\n[ORIENTAÇÃO]: Dados de diagnóstico e inspeção foram coletados com sucesso. "
+                "Prossiga para abrir a Issue de achado chamando a ferramenta 'create_issue' "
+                "(com title, body contendo RCA e labels)."
+            )
         tool_call_history.append(tool_call_sig)
 
-        messages.append({
-            "role": "user",
-            "content": f"Observation from {tool_name}:\n{obs}"
-        })
+        messages.append({"role": "user", "content": f"Observation from {tool_name}:\n{obs}"})
 
     return "Atingido limite de turnos de execução."
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="AIOps Agent Runner")
     parser.add_argument("--role", choices=["log-analyzer", "pr-creator", "evaluator"], required=True, help="Papel do agente")
     parser.add_argument("--task-file", help="Caminho para o TASK.md")
@@ -605,8 +894,8 @@ def main():
 
     task_content = ""
     if args.task_file and os.path.exists(args.task_file):
-        with open(args.task_file, "r", encoding="utf-8") as f:
-            task_content = f.read()
+        with open(args.task_file, encoding="utf-8") as handle:
+            task_content = handle.read()
 
     enriched_context = args.context
     if args.app:
@@ -621,30 +910,34 @@ def main():
         user_instruction = (
             f"Inicie a execução da sua tarefa investigando o cluster.\n"
             f"Contexto informado: {enriched_context}\n"
-            f"OBRIGATÓRIO: Responda imediatamente chamando uma ferramenta técnica em JSON (ex: 'kubectl_inspect' com 'get pods -o wide') para inspecionar os pods e métricas antes de tirar conclusões."
+            "OBRIGATÓRIO: Responda imediatamente chamando uma ferramenta técnica em JSON "
+            "(ex: 'kubectl_inspect' com 'get pods -n apps -o wide') para inspecionar os pods e métricas antes de tirar conclusões."
         )
     elif args.role == "pr-creator":
         user_instruction = (
-            f"Inicie a execução da sua tarefa para propor a correção (PR).\n"
+            f"Inicie a execução da sua tarefa para avaliar e propor a correção (PR).\n"
             f"Contexto informado: {enriched_context}\n"
-            f"OBRIGATÓRIO: Siga rigorosamente este fluxo passo a passo:\n"
-            f"Passo 1: Chame 'view_issue' para ler o diagnóstico detalhado da issue.\n"
-            f"Passo 2: Chame 'read_file' no manifesto relevante (ex: 'apps/service-api/deployment.yaml').\n"
-            f"Passo 3: Chame 'apply_patch' para gravar o arquivo com a correção cirúrgica (ex: corrigindo o livenessProbe para '/healthz').\n"
-            f"Passo 4: Somente após 'apply_patch' ter sucesso, chame 'create_git_pr' com branch_name, commit_msg, pr_title, pr_body e labels=['agent-fix', 'signal:restart_count', 'app:service-api'].\n"
-            f"Inicie agora executando o Passo 1 com 'view_issue'."
+            "OBRIGATÓRIO: Siga rigorosamente este fluxo passo a passo:\n"
+            "Passo 1: Chame 'view_issue' para ler o diagnóstico completo da issue e identificar o app e a categoria de sinal.\n"
+            "Passo 2: Chame 'read_file' no manifesto relevante dentro de apps/ ou observability/.\n"
+            "Passo 3: Compare o defeito relatado com o conteúdo real no Git. "
+            "Se o arquivo no Git JÁ estiver saudável (ex: falha injetada apenas em runtime / drift) ou não houver correção segura, "
+            "NÃO altere o arquivo e chame 'comment_issue' explicando o achado.\n"
+            "Passo 4: Somente se houver defeito real no manifesto Git, chame 'apply_patch' e depois 'create_git_pr' "
+            "com branch_name, commit_msg, pr_title, pr_body e labels ['agent-fix', 'signal:<categoria>', 'app:<nome-do-app>'].\n"
+            "Inicie agora executando o Passo 1 com 'view_issue'."
         )
     elif args.role == "evaluator":
         user_instruction = (
             f"Inicie a execução da sua tarefa como Agente Avaliador Autônomo (Evaluator Agent).\n"
             f"Contexto informado: {enriched_context}\n"
-            f"OBRIGATÓRIO: Siga rigorosamente este fluxo passo a passo:\n"
-            f"Passo 1: Chame 'view_ground_truth' para ler o gabarito oficial da injeção de caos.\n"
-            f"Passo 2: Chame 'view_issue' para ler o diagnóstico reportado pelo log-analyzer.\n"
-            f"Passo 3: Opcionalmente chame 'view_pull_request' para avaliar a qualidade e o raio de explosão do patch proposto.\n"
-            f"Passo 4: Compare a causa-raiz identificada com o gabarito oficial e calcule a Acurácia de Causa-Raiz (RCA Accuracy: 0-100%).\n"
-            f"Passo 5: Formate o relatório Markdown do Chaos Scorecard e chame 'publish_scorecard' com a nota final de resiliência.\n"
-            f"Inicie agora executando o Passo 1 com 'view_ground_truth'."
+            "OBRIGATÓRIO: Siga rigorosamente este fluxo passo a passo:\n"
+            "Passo 1: Chame 'view_ground_truth' para ler o gabarito oficial da injeção de caos.\n"
+            "Passo 2: Chame 'view_issue' para ler o diagnóstico reportado pelo log-analyzer.\n"
+            "Passo 3: Opcionalmente chame 'view_pull_request' para avaliar a qualidade e o raio de explosão do patch proposto.\n"
+            "Passo 4: Compare a causa-raiz identificada com o gabarito oficial e calcule a Acurácia de Causa-Raiz (RCA Accuracy: 0-100%).\n"
+            "Passo 5: Formate o relatório Markdown do Chaos Scorecard e chame 'publish_scorecard' com a nota final de resiliência.\n"
+            "Inicie agora executando o Passo 1 com 'view_ground_truth'."
         )
     else:
         user_instruction = f"Inicie a execução da sua tarefa de forma autônoma.\nContexto informado: {enriched_context}"

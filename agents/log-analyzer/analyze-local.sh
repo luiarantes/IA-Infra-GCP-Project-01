@@ -39,12 +39,20 @@ fi
 
 # 3. Checagem de Métricas de 5xx via Prometheus API do OpenObserve
 OO_URL="${AIOPS_PROMETHEUS_URL:-http://localhost:5080/api/default/prometheus}"
-FIVEXX_RATE=$(curl -s -u "admin@example.com:ComplexPassword123#" -G "${OO_URL}/api/v1/query" \
-    --data-urlencode 'query=sum(rate(http_requests_total{status=~"5.."}[5m]))' 2>/dev/null \
-    | jq -r '.data.result[0].value[1] // "0"' 2>/dev/null || echo "0")
+OO_USER="${AIOPS_OO_USER:-$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_email}' 2>/dev/null | base64 -d || echo "admin@example.com")}"
+OO_PASS="${AIOPS_OO_PASS:-$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' 2>/dev/null | base64 -d || true)}"
+export AIOPS_OO_USER="${OO_USER}"
+export AIOPS_OO_PASS="${OO_PASS}"
+
+FIVEXX_RATE="0"
+if [ -n "${OO_PASS}" ]; then
+    FIVEXX_RATE=$(curl -s -u "${OO_USER}:${OO_PASS}" -G "${OO_URL}/api/v1/query" \
+        --data-urlencode 'query=sum(rate(http_requests_total{status=~"5.."}[5m]))' 2>/dev/null \
+        | jq -r '.data.result[0].value[1] // "0"' 2>/dev/null || echo "0")
+fi
 
 echo "📊 Taxa de erros HTTP 5xx (PromQL): ${FIVEXX_RATE}"
-if (( $(echo "${FIVEXX_RATE:-0} > 0" | bc -l 2>/dev/null || [ "${FIVEXX_RATE:-0}" != "0" ]) )); then
+if awk -v val="${FIVEXX_RATE:-0}" 'BEGIN { exit !(val + 0 > 0) }'; then
     FOUND=true
     SIGNALS="${SIGNALS}http_5xx "
 fi
@@ -52,7 +60,7 @@ fi
 # 4. Checagem de Logs de Erro/Panic recentes no Loki
 LOKI_URL="${AIOPS_LOKI_URL:-http://localhost:3100}"
 LOKI_ERRORS=$(curl -s -G "${LOKI_URL}/loki/api/v1/query_range" \
-    --data-urlencode 'query={namespace="apps"} |= "error" or {namespace="apps"} |= "panic"' \
+    --data-urlencode 'query={namespace="apps"} |~ "(?i)(error|panic)"' \
     --data-urlencode 'limit=10' 2>/dev/null \
     | jq '.data.result | length' 2>/dev/null || echo "0")
 
@@ -119,7 +127,7 @@ if [ "$FOUND" = "true" ]; then
         --role "log-analyzer" \
         --task-file "${WORKSPACE_DIR}/agents/log-analyzer/TASK.md" \
         --context "O pre-check detectou o(s) seguinte(s) sinal(is) no cluster local: ${SIGNALS}" \
-        "${EXTRA_ARGS[@]}"
+        ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 else
     echo "✅ Nenhum sinal de anomalia recente no cluster. IA não acionada (consumo zero de recursos)."
     echo "💡 Dica: Para forçar investigação em modo laboratório/treinamento, use: $0 --force [--app <app>] [--hint <texto>]"

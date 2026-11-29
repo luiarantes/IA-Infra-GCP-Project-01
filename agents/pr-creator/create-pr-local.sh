@@ -45,11 +45,11 @@ if [ -z "$ISSUE_NUM" ]; then
         ISSUE_NUM=$(gh issue list --label "agent-finding" --state open --limit 1 --json number --jq '.[0].number' 2>/dev/null || echo "")
     fi
 
-    # Se não encontrou via gh, busca em agents/findings local
+    # Se não encontrou via gh, busca em agents/findings local (portátil para BSD/macOS e GNU/Linux)
     if [ -z "$ISSUE_NUM" ]; then
-        LATEST_LOCAL=$(ls -v "${WORKSPACE_DIR}/agents/findings"/issue-*.md 2>/dev/null | tail -n 1 || true)
+        LATEST_LOCAL=$(find "${WORKSPACE_DIR}/agents/findings" -maxdepth 1 -name 'issue-*.md' 2>/dev/null | sort -t- -k2 -n | tail -n 1 || true)
         if [ -n "$LATEST_LOCAL" ]; then
-            ISSUE_NUM=$(basename "$LATEST_LOCAL" | grep -o '[0-9]\+')
+            ISSUE_NUM=$(basename "$LATEST_LOCAL" | grep -oE '[0-9]+')
             echo "📁 Encontrado achado local: $LATEST_LOCAL (Issue #$ISSUE_NUM)"
         fi
     fi
@@ -77,7 +77,7 @@ python3 "${WORKSPACE_DIR}/agents/engine/agent_runner.py" \
     --context "Diagnóstico reportado na Issue #${ISSUE_NUM}:
 ${ISSUE_CONTENT}
 
-Analise os manifestos em apps/ com 'read_file', aplique a correção cirúrgica com 'apply_patch' e crie o Pull Request com 'create_git_pr' (branch: agent-fix/issue-${ISSUE_NUM})." \
-    "${EXTRA_ARGS[@]}"
+Inspecione os manifestos em apps/ com 'read_file'. Se houver defeito real no manifesto Git, aplique a correção cirúrgica com 'apply_patch' e crie o Pull Request com 'create_git_pr' (branch: agent-fix/issue-${ISSUE_NUM}). Se o manifesto no Git já estiver saudável (ex: drift apenas em runtime), NÃO altere arquivos e use 'comment_issue'." \
+    ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
 
 echo "========================================================="

@@ -51,11 +51,11 @@ if [ -z "$UNHEALTHY_PODS" ]; then
             gh issue close "$ISSUE_NUM" || true
             echo "Issue #$ISSUE_NUM fechada com sucesso no GitHub."
 
-            # Verifica e mergeia o PR associado
+            # Human-in-the-Loop inviolável: nunca realizar auto-merge sem revisão humana.
             PR_NUM=$(gh pr list --head "$FIX_BRANCH" --json number --jq '.[0].number' 2>/dev/null || echo "")
             if [ -n "$PR_NUM" ]; then
-                echo "🔀 Realizando merge do Pull Request #${PR_NUM}..."
-                gh pr merge "$PR_NUM" --squash --delete-branch --subject "Merge PR #${PR_NUM}: auto-healing fix for Issue #${ISSUE_NUM} [skip ci]" || true
+                echo "🛡️ Human-in-the-Loop: validação local concluída para o PR #${PR_NUM}. Aguardando aprovação e merge manual."
+                gh pr comment "$PR_NUM" --body "${MSG} (Validação local concluída; aguardando revisão e merge humano.)" || true
             fi
         fi
         

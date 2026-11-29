@@ -59,9 +59,9 @@ if [ -z "$ISSUE_NUM" ]; then
         ISSUE_NUM=$(gh issue list --label "agent-finding" --limit 1 --json number --jq '.[0].number' 2>/dev/null || echo "")
     fi
     if [ -z "$ISSUE_NUM" ]; then
-        LATEST_LOCAL=$(ls -v "${WORKSPACE_DIR}/agents/findings"/issue-*.md 2>/dev/null | tail -n 1 || true)
+        LATEST_LOCAL=$(find "${WORKSPACE_DIR}/agents/findings" -maxdepth 1 -name 'issue-*.md' 2>/dev/null | sort -t- -k2 -n | tail -n 1 || true)
         if [ -n "$LATEST_LOCAL" ]; then
-            ISSUE_NUM=$(basename "$LATEST_LOCAL" | grep -o '[0-9]\+')
+            ISSUE_NUM=$(basename "$LATEST_LOCAL" | grep -oE '[0-9]+')
         fi
     fi
 fi
