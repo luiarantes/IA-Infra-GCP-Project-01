@@ -52,9 +52,9 @@ terraform apply -auto-approve
 |---|---|---|
 | **Gateway da Infra** | `http://localhost:8080` | Ponto de entrada da malha de microsserviços |
 | **BuscaCEP Web & API** | `http://localhost:8000` | Frontend web e API de consulta de CEPs |
-| **Grafana OSS** | `http://localhost:3000` | Dashboards, Tempo (traces) e Loki (logs) — Login: `admin`/`admin` |
+| **Grafana OSS** | `http://localhost:3000` | Dashboards, Tempo (traces) e Loki (logs) — credenciais no Secret `grafana-credentials` |
 | **Grafana Pyroscope** | `http://localhost:4040` | Continuous profiling em tempo real |
-| **OpenObserve** | `http://localhost:5080` | UI de logs, traces e métricas (`admin@example.com` / `ComplexPassword123#`) |
+| **OpenObserve** | `http://localhost:5080` | UI de logs, traces e métricas — credenciais no Secret `openobserve-credentials` |
 | **Pub/Sub Emulator** | `http://localhost:8085` | Emulador local do Google Cloud Pub/Sub |
 | **MinIO Console** | `http://localhost:9001` | UI do MinIO S3 (apenas no modo `distributed`) |
 

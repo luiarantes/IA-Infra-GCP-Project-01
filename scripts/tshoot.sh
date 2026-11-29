@@ -61,7 +61,10 @@ case "$cmd" in
         echo ""
         echo "1. Cluster Kubernetes:"
         if kubectl cluster-info >/dev/null 2>&1; then
-            kubectl get pods -n default
+            echo "   --- Namespace: apps ---"
+            kubectl get pods -n apps
+            echo "   --- Namespace: observability ---"
+            kubectl get pods -n observability
         else
             echo "   ❌ Não foi possível conectar ao cluster Kubernetes."
         fi

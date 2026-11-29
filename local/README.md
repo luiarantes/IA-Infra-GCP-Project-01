@@ -139,8 +139,7 @@ make local-down
 ## 📊 Acesso e Exploração do OpenObserve
 
 - **URL de Acesso:** [http://localhost:5080](http://localhost:5080)
-- **Usuário:** `admin@example.com`
-- **Senha:** `ComplexPassword123#`
+- **Credenciais:** geradas dinamicamente no Kubernetes Secret `openobserve-credentials` (`namespace: observability`). Recupere com `kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' | base64 -d`.
 
 ### Principais Telas:
 1. **Traces:** Menu **Traces** ➔ Stream `default` ➔ Filtre por `operation_name = 'POST /work'` para ver a árvore em cascata (*waterfall*) entre os 4 microsserviços.

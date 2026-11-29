@@ -83,12 +83,12 @@ A plataforma utiliza uma arquitetura de observabilidade **100% agnóstica de for
 
 ### Ambiente Local (Kind)
 * **OpenObserve**: `http://localhost:5080` (comando `make obs-ui`)
-  * Login: `admin@example.com` / `ComplexPassword123#`
+  * Credenciais geradas dinamicamente no Secret `openobserve-credentials` (`namespace: observability`)
 * **Grafana**: `http://localhost:3000` (comando `make grafana-ui`)
-  * Login: `admin` / `admin`
+  * Credenciais geradas dinamicamente no Secret `grafana-credentials` (`namespace: observability`)
 * **Pyroscope**: `http://localhost:4040` (comando `make pyroscope-ui`)
 * **Gateway de Entrada**: `http://localhost:8080`
 * **BuscaCEP Web/API**: `http://localhost:8000`
 
 ### Ambiente GCP GKE
-Tanto o OpenObserve quanto o Grafana são provisionados como `type: LoadBalancer` e recebem IPs públicos diretos exibidos no final do workflow `deploy-observability.yml` no GitHub Actions.
+Por segurança, OpenObserve, Grafana e Pyroscope operam como `type: ClusterIP` no namespace `observability`, sem exposição direta à Internet. O acesso é realizado via `kubectl port-forward` autenticado, com credenciais armazenadas nos Kubernetes Secrets `openobserve-credentials` e `grafana-credentials`.

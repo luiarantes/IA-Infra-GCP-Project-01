@@ -39,16 +39,25 @@ provision_workloads() {
     kubectl apply -f "${INFRA_DIR}/local/manifests/namespaces.yaml"
     kubectl apply -f "${INFRA_DIR}/local/manifests/metrics-server.yaml"
     kubectl apply -f "${INFRA_DIR}/local/manifests/pubsub-emulator.yaml"
-    echo "🔐 Provisionando credenciais locais do OpenObserve no namespace observability..."
-    OO_EMAIL="admin@example.com"
-    OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-ComplexPassword123#}"
-    OO_AUTH="Basic $(printf '%s:%s' "${OO_EMAIL}" "${OO_PASS}" | base64)"
-    kubectl create secret generic openobserve-credentials \
-        --namespace=observability \
-        --from-literal=auth_header="${OO_AUTH}" \
-        --from-literal=root_user_email="${OO_EMAIL}" \
-        --from-literal=root_user_password="${OO_PASS}" \
-        --dry-run=client -o yaml | kubectl apply -f -
+    echo "🔐 Provisionando credenciais dinâmicas de observabilidade no namespace observability..."
+    if ! kubectl get secret openobserve-credentials -n observability >/dev/null 2>&1; then
+        OO_EMAIL="${OPENOBSERVE_ROOT_EMAIL:-admin@example.com}"
+        OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-$(openssl rand -hex 12)}"
+        OO_AUTH="Basic $(printf '%s:%s' "${OO_EMAIL}" "${OO_PASS}" | base64 | tr -d '\n')"
+        kubectl create secret generic openobserve-credentials \
+            --namespace=observability \
+            --from-literal=auth_header="${OO_AUTH}" \
+            --from-literal=root_user_email="${OO_EMAIL}" \
+            --from-literal=root_user_password="${OO_PASS}"
+    fi
+    if ! kubectl get secret grafana-credentials -n observability >/dev/null 2>&1; then
+        GF_USER="${GRAFANA_ADMIN_USER:-admin}"
+        GF_PASS="${GRAFANA_ADMIN_PASSWORD:-$(openssl rand -hex 12)}"
+        kubectl create secret generic grafana-credentials \
+            --namespace=observability \
+            --from-literal=admin_user="${GF_USER}" \
+            --from-literal=admin_password="${GF_PASS}"
+    fi
     kubectl apply -f "${INFRA_DIR}/local/manifests/openobserve.yaml"
 
     if [ "${MODE}" = "distributed" ]; then
@@ -125,9 +134,9 @@ provision_workloads() {
     echo " 🌐 Gateway da Infra (Entrada):   http://localhost:8080"
     echo " 🌐 BuscaCEP Web & API:           http://localhost:8000"
     echo " 📊 OpenObserve (Dashboards/OTel):http://localhost:5080"
-    echo "    (Login: admin@example.com / ComplexPassword123#)"
+    echo "    (Credenciais: kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' | base64 -d)"
     echo " 📈 Grafana OSS (Loki/Tempo/APM): http://localhost:3000"
-    echo "    (Login: admin / admin)"
+    echo "    (Credenciais: kubectl get secret grafana-credentials -n observability -o jsonpath='{.data.admin_password}' | base64 -d)"
     echo " 🔥 Pyroscope (Continuous Profile):http://localhost:4040"
     echo " 🌪️ Chaos Mesh Dashboard:        http://localhost:2333"
     echo " 📬 Google Pub/Sub Emulator:      http://localhost:8085"

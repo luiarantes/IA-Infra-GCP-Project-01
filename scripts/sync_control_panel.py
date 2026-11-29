@@ -80,8 +80,8 @@ DEFAULT_QUICK_COMMANDS = [
     {"description": "Demonstração completa de Self-Healing em loop fechado", "command": "make local-aiops-demo", "platform": "aiops"},
     {"description": "Injetar anomalia de probe crash no cluster", "command": "make local-aiops-chaos SCENARIO=probe-crash", "platform": "aiops"},
     {"description": "Executar Agente 1 (Diagnóstico IA de Logs & Métricas)", "command": "make local-aiops-analyze", "platform": "aiops"},
-    {"description": "Executar Agente 2 (Gerador de Pull Request & Fix)", "command": "make local-aiops-fix ISSUE=probe-crash", "platform": "aiops"},
-    {"description": "Executar Agente 3 (Validação da Correção)", "command": "make local-aiops-verify ISSUE=probe-crash", "platform": "aiops"},
+    {"description": "Executar Agente 2 (Gerador de Pull Request & Fix)", "command": "make local-aiops-fix ISSUE=1", "platform": "aiops"},
+    {"description": "Executar Agente 3 (Validação da Correção)", "command": "make local-aiops-verify ISSUE=1", "platform": "aiops"},
     {"description": "CLI unificado de Engenharia de Caos e Troubleshooting", "command": "make tshoot", "platform": "aiops"},
 ]
 
@@ -91,8 +91,7 @@ def run_cmd(cmd_list, timeout=10):
     try:
         res = subprocess.run(
             cmd_list,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             timeout=timeout,
             check=False,
@@ -254,12 +253,12 @@ def sync_panel(target_env=None, do_open=False, generate_summary=False):
         print(f"❌ Erro: {LINKS_JSON_PATH} não encontrado.")
         sys.exit(1)
 
-    with open(LINKS_JSON_PATH, "r", encoding="utf-8") as f:
+    with open(LINKS_JSON_PATH, encoding="utf-8") as f:
         catalog = json.load(f)
 
     active_env = target_env if target_env in ["local", "gcp"] else detect_active_env()
     catalog["active_env"] = active_env
-    catalog["last_synced_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    catalog["last_synced_at"] = datetime.datetime.now(datetime.UTC).isoformat()
 
     print(f"🔄 Sincronizando Painel de Controle AIOps [Ambiente: {active_env.upper()}]...")
 
@@ -391,7 +390,7 @@ def sync_panel(target_env=None, do_open=False, generate_summary=False):
         json.dump(catalog, f, indent=2, ensure_ascii=False)
         f.write(";\n")
 
-    print(f"✅ Painel de controle atualizado com sucesso!")
+    print("✅ Painel de controle atualizado com sucesso!")
     print(f"📁 Arquivo HTML: file://{CONTROL_PANEL_DIR}/index.html")
 
     # Gera resumo em Markdown
@@ -413,7 +412,7 @@ def sync_panel(target_env=None, do_open=False, generate_summary=False):
     # Abre no navegador se solicitado
     if do_open:
         index_file = CONTROL_PANEL_DIR / "index.html"
-        print(f"🌐 Abrindo painel de controle no navegador padrão...")
+        print("🌐 Abrindo painel de controle no navegador padrão...")
         if sys.platform == "darwin":
             subprocess.run(["open", str(index_file)])
         elif sys.platform.startswith("linux"):
@@ -462,7 +461,7 @@ def generate_markdown_summary(catalog, active_env):
             lines.append(f"| `{rep['filename']}`{latest_badge} | {rep['timestamp']} | {rep['size']} |")
 
     lines.append("")
-    lines.append(f"💡 Para abrir o painel gráfico completo no navegador, execute: `make panel`")
+    lines.append("💡 Para abrir o painel gráfico completo no navegador, execute: `make panel`")
     return "\n".join(lines)
 
 

@@ -5,7 +5,7 @@ window.AIOPS_DATA = {
   "cluster_name": "aiops-gke",
   "cluster_location": "us-central1-a",
   "active_env": "local",
-  "last_synced_at": "2026-09-23T19:31:57.064820+00:00",
+  "last_synced_at": "2026-11-29T02:02:54.882034+00:00",
   "services": [
     {
       "id": "openobserve",
@@ -16,10 +16,10 @@ window.AIOPS_DATA = {
       "icon": "activity",
       "local_url": "http://localhost:5080",
       "local_port": 5080,
-      "gcp_url": "http://35.224.35.239:5080",
+      "gcp_url": "http://localhost:5080",
       "credentials": {
         "user": "admin@example.com",
-        "pass": "ComplexPassword123#"
+        "pass": "<secret: openobserve-credentials>"
       },
       "health_path": "/api/default/version",
       "is_external": false,
@@ -37,10 +37,10 @@ window.AIOPS_DATA = {
       "icon": "bar-chart",
       "local_url": "http://localhost:3000",
       "local_port": 3000,
-      "gcp_url": "http://104.154.156.205:3000",
+      "gcp_url": "http://localhost:3000",
       "credentials": {
         "user": "admin",
-        "pass": "admin"
+        "pass": "<secret: grafana-credentials>"
       },
       "health_path": "/api/health",
       "is_external": false,
@@ -58,7 +58,7 @@ window.AIOPS_DATA = {
       "icon": "flame",
       "local_url": "http://localhost:4040",
       "local_port": 4040,
-      "gcp_url": "http://34.173.200.58:4040",
+      "gcp_url": "http://localhost:4040",
       "credentials": null,
       "health_path": null,
       "is_external": false,
@@ -76,7 +76,7 @@ window.AIOPS_DATA = {
       "icon": "zap",
       "local_url": "http://localhost:2333",
       "local_port": 2333,
-      "gcp_url": "http://<PENDING>:2333",
+      "gcp_url": "http://localhost:2333",
       "credentials": null,
       "health_path": "/api/common/version",
       "is_external": false,
@@ -194,7 +194,7 @@ window.AIOPS_DATA = {
       "icon": "globe",
       "local_url": "http://localhost:8000/",
       "local_port": 8000,
-      "gcp_url": "http://34.135.107.35/",
+      "gcp_url": "http://<PENDING>/",
       "credentials": null,
       "health_path": "/healthz",
       "is_external": false,
@@ -212,7 +212,7 @@ window.AIOPS_DATA = {
       "icon": "code",
       "local_url": "http://localhost:8000/docs",
       "local_port": 8000,
-      "gcp_url": "http://34.135.107.35/docs",
+      "gcp_url": "http://<PENDING>/docs",
       "credentials": null,
       "health_path": "/healthz",
       "is_external": false,
@@ -230,7 +230,7 @@ window.AIOPS_DATA = {
       "icon": "file-text",
       "local_url": "http://localhost:8000/redoc",
       "local_port": 8000,
-      "gcp_url": "http://34.135.107.35/redoc",
+      "gcp_url": "http://<PENDING>/redoc",
       "credentials": null,
       "health_path": "/healthz",
       "is_external": false,
@@ -248,7 +248,7 @@ window.AIOPS_DATA = {
       "icon": "heart",
       "local_url": "http://localhost:8000/healthz",
       "local_port": 8000,
-      "gcp_url": "http://34.135.107.35/healthz",
+      "gcp_url": "http://<PENDING>/healthz",
       "credentials": null,
       "health_path": "/healthz",
       "is_external": false,
@@ -266,7 +266,7 @@ window.AIOPS_DATA = {
       "icon": "code",
       "local_url": "http://localhost:8080/docs",
       "local_port": 8080,
-      "gcp_url": "http://35.202.27.66:8080/docs",
+      "gcp_url": "http://<PENDING>:8080/docs",
       "credentials": null,
       "health_path": "/healthz",
       "is_external": false,
@@ -284,7 +284,7 @@ window.AIOPS_DATA = {
       "icon": "layers",
       "local_url": "http://localhost:8080/healthz",
       "local_port": 8080,
-      "gcp_url": "http://35.202.27.66:8080/healthz",
+      "gcp_url": "http://<PENDING>:8080/healthz",
       "credentials": null,
       "health_path": "/healthz",
       "is_external": false,
@@ -369,8 +369,8 @@ window.AIOPS_DATA = {
       "category_name": "Plataforma GCP & FinOps",
       "description": "Acompanhamento de custos, orçamentos e relatórios de faturamento da conta (BRL) para garantir custo zero quando ocioso.",
       "icon": "dollar-sign",
-      "local_url": "https://console.cloud.google.com/billing/012B38-2503FB-1D53DF?project=ia-infra-gcp-project-01",
-      "gcp_url": "https://console.cloud.google.com/billing/012B38-2503FB-1D53DF?project=ia-infra-gcp-project-01",
+      "local_url": "https://console.cloud.google.com/billing?project=ia-infra-gcp-project-01",
+      "gcp_url": "https://console.cloud.google.com/billing?project=ia-infra-gcp-project-01",
       "credentials": null,
       "health_path": null,
       "is_external": true,
@@ -558,12 +558,12 @@ window.AIOPS_DATA = {
     },
     {
       "description": "Executar Agente 2 (Gerador de Pull Request & Fix)",
-      "command": "make local-aiops-fix ISSUE=probe-crash",
+      "command": "make local-aiops-fix ISSUE=1",
       "platform": "aiops"
     },
     {
       "description": "Executar Agente 3 (Validação da Correção)",
-      "command": "make local-aiops-verify ISSUE=probe-crash",
+      "command": "make local-aiops-verify ISSUE=1",
       "platform": "aiops"
     },
     {

@@ -1,4 +1,4 @@
-.PHONY: help local-up local-up-simple local-up-distributed local-down local-status local-test local-agent local-smoke-test smoke-test local-load-test local-chaos-test local-traffic-start local-traffic-stop local-dashboards-reload obs-ui grafana-ui pyroscope-ui minio-ui chaos-ui k6-ui k6-report panel panel-sync local-aiops-ollama-up local-aiops-ollama-down local-aiops-chaos local-aiops-analyze local-aiops-fix local-aiops-verify local-aiops-demo gcp-up gcp-down aws-up aws-down
+.PHONY: help local-up local-up-simple local-up-distributed local-down local-status local-test local-agent local-smoke-test smoke-test local-load-test local-chaos-test local-traffic-start local-traffic-stop local-dashboards-reload obs-ui grafana-ui pyroscope-ui minio-ui chaos-ui k6-ui k6-report panel panel-sync local-aiops-ollama-up local-aiops-ollama-down local-aiops-chaos local-aiops-analyze local-aiops-fix local-aiops-verify local-aiops-demo tshoot gcp-up gcp-down aws-up aws-down
 
 help:
 	@echo "========================================================================="
@@ -128,17 +128,19 @@ local-traffic-stop:
 local-chaos-test:
 	@echo "🌪️ Executando Job de Chaos Engineering no cluster local..."
 	@kubectl apply -f chaos-test/rbac.yaml
+	@kubectl create configmap chaos-experiment -n apps --from-file=experiment.json=chaos-test/experiment-kill-gateway.json --dry-run=client -o yaml | kubectl apply -f -
+	@kubectl delete job chaos-test -n apps --ignore-not-found
 	@kubectl apply -f chaos-test/job.yaml
 	@kubectl wait --for=condition=complete --timeout=120s job/chaos-test -n apps || true
 	@kubectl logs job/chaos-test -n apps
 
 obs-ui:
 	@echo "📊 Abrindo OpenObserve em http://localhost:5080 ..."
-	@open http://localhost:5080 2>/dev/null || echo "Acesse: http://localhost:5080 (Login: admin@example.com / ComplexPassword123#)"
+	@open http://localhost:5080 2>/dev/null || echo "Acesse: http://localhost:5080 (credenciais no secret openobserve-credentials)"
 
 grafana-ui:
 	@echo "📈 Abrindo Grafana em http://localhost:3000 ..."
-	@open http://localhost:3000 2>/dev/null || echo "Acesse: http://localhost:3000 (Login: admin / admin)"
+	@open http://localhost:3000 2>/dev/null || echo "Acesse: http://localhost:3000 (credenciais no secret grafana-credentials)"
 
 pyroscope-ui:
 	@echo "🔥 Abrindo Pyroscope em http://localhost:4040 ..."

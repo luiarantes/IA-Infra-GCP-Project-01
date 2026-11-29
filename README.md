@@ -119,9 +119,9 @@ make local-up
 
 * **Gateway de Entrada**: `http://localhost:8080`
 * **BuscaCEP Web & API**: `http://localhost:8000`
-* **Grafana OSS (Dashboards, Tempo, Loki)**: `http://localhost:3000` *(Login: `admin` / `admin`)*
+* **Grafana OSS (Dashboards, Tempo, Loki)**: `http://localhost:3000` *(credenciais no Secret `grafana-credentials`)*
 * **Grafana Pyroscope (Continuous Profiling)**: `http://localhost:4040`
-* **OpenObserve Web UI**: `http://localhost:5080` *(Login: `admin@example.com` / `ComplexPassword123#`)*
+* **OpenObserve Web UI**: `http://localhost:5080` *(credenciais no Secret `openobserve-credentials`)*
 * **Pub/Sub Emulator**: `http://localhost:8085`
 
 

@@ -35,8 +35,13 @@ case "$SCENARIO" in
         echo "💥 Cenário: Injetando limite de memória insuficiente em 'service-api'..."
         echo "Reduzindo limit de memória para 16Mi no manifest e no cluster (causa OOMKilled no startup do Python)..."
         
-        sed -i '' 's/memory: 256Mi/memory: 16Mi/g' "${WORKSPACE_DIR}/apps/service-api/deployment.yaml"
-        sed -i '' 's/memory: 128Mi/memory: 16Mi/g' "${WORKSPACE_DIR}/apps/service-api/deployment.yaml"
+        python3 -c '
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+text = text.replace("memory: 256Mi", "memory: 16Mi").replace("memory: 128Mi", "memory: 16Mi")
+p.write_text(text, encoding="utf-8")
+' "${WORKSPACE_DIR}/apps/service-api/deployment.yaml"
         
         kubectl set resources deployment/service-api -n apps --limits=memory=16Mi,cpu=200m --requests=memory=16Mi,cpu=100m
         
