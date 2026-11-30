@@ -239,8 +239,17 @@ jobs:
 
           echo ""
           echo "--- 4. DISCOS PERSISTENTES ---"
-          DISKS=$(gcloud compute disks list --project=${{ secrets.GCP_PROJECT_ID }} --format="table(name,zone,sizeGb,status)" 2>&1 || true)
-          echo "$DISKS"
+          if DISKS=$(gcloud compute disks list --project=${{ secrets.GCP_PROJECT_ID }} --format="table(name,zone,sizeGb,type.basename(),status,users)" 2>&1); then
+            if [ -z "$DISKS" ]; then
+              echo "✅ Nenhum disco persistente encontrado."
+            else
+              echo "⚠️ Discos persistentes ainda existentes:"
+              echo "$DISKS"
+            fi
+          else
+            echo "❌ Falha ao listar discos persistentes (verifique roles/compute.storageAdmin na SA do GitHub Actions):"
+            echo "$DISKS"
+          fi
 
           echo ""
           echo "--- 5. REDES VPC AIOPS ---"

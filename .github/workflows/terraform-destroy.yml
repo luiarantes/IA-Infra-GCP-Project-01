@@ -61,7 +61,7 @@ jobs:
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
             -backend-config="prefix=environments/test"
 
-      - name: Remover Services LoadBalancer antes do Destroy (evita regras orfas na VPC)
+      - name: Remover Services LoadBalancer e PVCs antes do Destroy (evita regras e discos orfaos)
         continue-on-error: true
         run: |
           if gcloud container clusters get-credentials "${TF_VAR_cluster_name}" \
@@ -73,6 +73,8 @@ jobs:
               | while read -r ns svc; do
                   [ -n "$svc" ] && kubectl delete svc "$svc" -n "$ns" --ignore-not-found --timeout=90s || true
                 done
+            echo "🧹 Removendo PersistentVolumeClaims (PVCs) para liberar discos pd-balanced no Compute Engine..."
+            kubectl delete pvc --all -A --ignore-not-found --timeout=90s || true
             sleep 20
           fi
 
