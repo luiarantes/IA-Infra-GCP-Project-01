@@ -370,7 +370,7 @@
             <div class="empty-reports-icon">🔍</div>
             <div class="empty-reports-content">
               <h4>Nenhum recurso encontrado</h4>
-              <p>${filterQuery.trim() ? `Não foram encontrados serviços para o termo "<strong>${filterQuery}</strong>" na plataforma <strong>${currentName}</strong>.` : `Nenhum serviço mapeado para esta plataforma.`}</p>
+              <p>${filterQuery.trim() ? `Não foram encontrados serviços para o termo "<strong>${escapeHtml(filterQuery)}</strong>" na plataforma <strong>${escapeHtml(currentName)}</strong>.` : `Nenhum serviço mapeado para esta plataforma.`}</p>
             </div>
           </div>
         `;
@@ -380,9 +380,26 @@
       renderCommands();
     }
 
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeHref(url) {
+      const raw = String(url ?? '').trim();
+      if (/^(https?:\/\/|\.\.?\/|\/|#)/.test(raw)) {
+        return escapeHtml(raw);
+      }
+      return '#';
+    }
+
     function renderCard(svc) {
       const card = document.createElement('div');
-      card.className = `service-card category-${svc.category}`;
+      card.className = `service-card category-${escapeHtml(svc.category)}`;
 
       let targetUrl = svc.local_url;
       if (currentPlatform === 'gcp') {
@@ -420,11 +437,12 @@
 
       let metaHtml = '';
       if (svc.credentials) {
+        const credsText = `${svc.credentials.user} / ${svc.credentials.pass}`;
         metaHtml = `
           <div class="card-meta">
             <span class="meta-label">Credenciais:</span>
-            <span class="meta-val">${svc.credentials.user} / ${svc.credentials.pass}</span>
-            <button class="btn-copy" style="padding: 2px 5px;" onclick="copyToClipboard('${svc.credentials.user} / ${svc.credentials.pass}', 'Credenciais copiadas!')" title="Copiar credenciais">
+            <span class="meta-val">${escapeHtml(credsText)}</span>
+            <button class="btn-copy" style="padding: 2px 5px;" data-copy="${escapeHtml(credsText)}" data-copy-msg="Credenciais copiadas!" title="Copiar credenciais">
               ${ICONS['copy']}
             </button>
           </div>
@@ -433,7 +451,7 @@
         metaHtml = `
           <div class="card-meta">
             <span class="meta-label">Porta Local:</span>
-            <span class="meta-val">:${svc.local_port}${svc.is_on_demand ? ' (make k6-ui)' : ''}</span>
+            <span class="meta-val">:${escapeHtml(svc.local_port)}${svc.is_on_demand ? ' (make k6-ui)' : ''}</span>
           </div>
         `;
       }
@@ -442,8 +460,8 @@
         metaHtml += `
           <div class="card-meta" style="margin-top: 4px;">
             <span class="meta-label">Relatórios:</span>
-            <span class="meta-val" style="color: var(--color-brand); font-weight: 600;">${svc.reports_count} salvo(s)</span>
-            ${svc.latest_report_url ? `<span style="color: var(--text-secondary); margin: 0 4px;">•</span><a href="${svc.latest_report_url}" target="_blank" style="color: var(--color-brand); font-size: 0.78rem; text-decoration: underline;">Ver Mais Recente ↗</a>` : ''}
+            <span class="meta-val" style="color: var(--color-brand); font-weight: 600;">${escapeHtml(svc.reports_count)} salvo(s)</span>
+            ${svc.latest_report_url ? `<span style="color: var(--text-secondary); margin: 0 4px;">•</span><a href="${safeHref(svc.latest_report_url)}" target="_blank" rel="noopener noreferrer" style="color: var(--color-brand); font-size: 0.78rem; text-decoration: underline;">Ver Mais Recente ↗</a>` : ''}
           </div>
         `;
       }
@@ -460,23 +478,23 @@
           <div class="card-top">
             <div class="card-title-area">
               <div class="card-icon">${iconSvg}</div>
-              <h3 class="card-title">${svc.name}</h3>
+              <h3 class="card-title">${escapeHtml(svc.name)}</h3>
             </div>
             ${statusHtml}
           </div>
-          <p class="card-desc">${svc.description}</p>
+          <p class="card-desc">${escapeHtml(svc.description)}</p>
         </div>
 
         <div>
           ${metaHtml}
           <div class="card-actions">
-            <a href="${isPending ? '#' : targetUrl}" target="_blank" rel="noopener noreferrer" 
+            <a href="${isPending ? '#' : safeHref(targetUrl)}" target="_blank" rel="noopener noreferrer" 
                class="card-link ${isPending ? 'disabled' : ''}">
-              ${actionBtnText}
+              ${escapeHtml(actionBtnText)}
               ${ICONS['external-link']}
             </a>
             ${!isPending ? `
-            <button class="btn-copy" onclick="copyToClipboard('${targetUrl}', 'Link copiado!')" title="Copiar link">
+            <button class="btn-copy" data-copy="${escapeHtml(targetUrl)}" data-copy-msg="Link copiado!" title="Copiar link">
               ${ICONS['copy']}
             </button>` : ''}
           </div>
@@ -526,22 +544,22 @@
                     <div class="report-icon">
                       <svg class="icon-svg" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                     </div>
-                    <span class="report-filename" title="${rep.filename}">${rep.filename}</span>
+                    <span class="report-filename" title="${escapeHtml(rep.filename)}">${escapeHtml(rep.filename)}</span>
                   </div>
                   ${rep.is_latest ? '<span class="health-badge online">Mais Recente</span>' : ''}
                 </div>
                 <div class="report-meta-row" style="margin-top: 0.5rem;">
-                  <span>🕒 ${rep.timestamp}</span>
+                  <span>🕒 ${escapeHtml(rep.timestamp)}</span>
                   <span>•</span>
-                  <span>💾 ${rep.size}</span>
+                  <span>💾 ${escapeHtml(rep.size)}</span>
                 </div>
               </div>
               <div class="report-actions">
-                <a href="${rep.relative_url}" target="_blank" class="card-link" style="padding: 6px 12px; font-size: 0.8rem;">
+                <a href="${safeHref(rep.relative_url)}" target="_blank" rel="noopener noreferrer" class="card-link" style="padding: 6px 12px; font-size: 0.8rem;">
                   Abrir Relatório
                   <svg class="icon-svg" viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
                 </a>
-                <button class="btn-copy" onclick="copyToClipboard('${rep.relative_url}', 'Caminho copiado!')" title="Copiar caminho do arquivo">
+                <button class="btn-copy" data-copy="${escapeHtml(rep.relative_url)}" data-copy-msg="Caminho copiado!" title="Copiar caminho do arquivo">
                   ${ICONS['copy']}
                 </button>
               </div>
@@ -573,11 +591,11 @@
         item.className = 'terminal-card';
         item.innerHTML = `
           <div class="terminal-header">
-            <span class="terminal-desc">${cmd.description}</span>
+            <span class="terminal-desc">${escapeHtml(cmd.description)}</span>
           </div>
           <div class="terminal-cmd">
-            <code>${cmd.command}</code>
-            <button class="btn-copy" style="padding: 3px 6px;" onclick="copyToClipboard('${cmd.command.replace(/'/g, "\\'")}', 'Comando copiado!')" title="Copiar comando">
+            <code>${escapeHtml(cmd.command)}</code>
+            <button class="btn-copy" style="padding: 3px 6px;" data-copy="${escapeHtml(cmd.command)}" data-copy-msg="Comando copiado!" title="Copiar comando">
               ${ICONS['copy']}
             </button>
           </div>
@@ -585,6 +603,12 @@
         terminalContainer.appendChild(item);
       });
     }
+
+    document.addEventListener('click', (event) => {
+      const btn = event.target.closest('button[data-copy]');
+      if (!btn) return;
+      copyToClipboard(btn.getAttribute('data-copy') || '', btn.getAttribute('data-copy-msg') || 'Copiado para a área de transferência!');
+    });
 
     function filterCards(text) {
       render(text);

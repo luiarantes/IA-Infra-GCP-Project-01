@@ -199,7 +199,7 @@ local-aiops-ollama-up:
 	@echo "🦙 Inicializando container do Ollama na porta 11434..."
 	@docker run -d --name ollama -p 11434:11434 -v ollama_models:/root/.ollama --restart always ollama/ollama 2>/dev/null || docker start ollama
 	@echo "⏳ Aguardando API do Ollama inicializar..."
-	@for i in {1..30}; do curl -s http://localhost:11434/api/tags >/dev/null && break || sleep 1; done
+	@for i in $$(seq 1 30); do curl -fsS http://localhost:11434/api/tags >/dev/null && break || sleep 1; done
 	@echo "📦 Baixando modelo qwen2.5-coder:7b no Ollama..."
 	@docker exec ollama ollama pull qwen2.5-coder:7b
 	@echo "✅ Ollama operacional com qwen2.5-coder:7b pronto para inferência!"

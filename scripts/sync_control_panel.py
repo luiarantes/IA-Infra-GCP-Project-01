@@ -60,30 +60,31 @@ DEFAULT_PLATFORMS = {
     "agent_prs": ["aiops"],
 }
 
-DEFAULT_QUICK_COMMANDS = [
-    # Comandos Globais e Locais
-    {"description": "Sincronizar e abrir o painel de controle", "command": "make panel", "platform": "all"},
-    {"description": "Iniciar tráfego contínuo de observabilidade (k6)", "command": "make local-traffic-start", "platform": "local"},
-    {"description": "Parar gerador de tráfego contínuo", "command": "make local-traffic-stop", "platform": "local"},
-    {"description": "Testar fluxo end-to-end via terminal", "command": "make local-test", "platform": "local"},
-    {"description": "Verificar pods e consumo CPU/Memória", "command": "make local-status", "platform": "local"},
-    {"description": "Abrir Chaos Mesh Dashboard no navegador", "command": "make chaos-ui", "platform": "local"},
-    {"description": "Executar teste de carga com k6 Web Dashboard ao vivo", "command": "make k6-ui", "platform": "local"},
-    {"description": "Executar Smoke Test rápido de validação E2E (k6)", "command": "make smoke-test", "platform": "local"},
-    {"description": "Gerar relatório gráfico HTML exportável do k6", "command": "make k6-report", "platform": "local"},
-    # Comandos Google Cloud (GCP)
-    {"description": "Disparar Terraform Apply no GCP via GitHub Actions", "command": "make gcp-up", "platform": "gcp"},
-    {"description": "Disparar Terraform Destroy no GCP via GitHub Actions", "command": "make gcp-down", "platform": "gcp"},
-    {"description": "Conectar kubectl ao cluster GKE (us-central1-a)", "command": "gcloud container clusters get-credentials aiops-gke --zone us-central1-a --project ia-infra-gcp-project-01", "platform": "gcp"},
-    {"description": "Verificar workloads e serviços no namespace apps (GKE)", "command": "kubectl get pods,svc -n apps", "platform": "gcp"},
-    # Comandos CI/CD e Agentes de IA
-    {"description": "Demonstração completa de Self-Healing em loop fechado", "command": "make local-aiops-demo", "platform": "aiops"},
-    {"description": "Injetar anomalia de probe crash no cluster", "command": "make local-aiops-chaos SCENARIO=probe-crash", "platform": "aiops"},
-    {"description": "Executar Agente 1 (Diagnóstico IA de Logs & Métricas)", "command": "make local-aiops-analyze", "platform": "aiops"},
-    {"description": "Executar Agente 2 (Gerador de Pull Request & Fix)", "command": "make local-aiops-fix ISSUE=1", "platform": "aiops"},
-    {"description": "Executar Agente 3 (Validação da Correção)", "command": "make local-aiops-verify ISSUE=1", "platform": "aiops"},
-    {"description": "CLI unificado de Engenharia de Caos e Troubleshooting", "command": "make tshoot", "platform": "aiops"},
-]
+def build_quick_commands(project_id: str) -> list[dict[str, str]]:
+    return [
+        # Comandos Globais e Locais
+        {"description": "Sincronizar e abrir o painel de controle", "command": "make panel", "platform": "all"},
+        {"description": "Iniciar tráfego contínuo de observabilidade (k6)", "command": "make local-traffic-start", "platform": "local"},
+        {"description": "Parar gerador de tráfego contínuo", "command": "make local-traffic-stop", "platform": "local"},
+        {"description": "Testar fluxo end-to-end via terminal", "command": "make local-test", "platform": "local"},
+        {"description": "Verificar pods e consumo CPU/Memória", "command": "make local-status", "platform": "local"},
+        {"description": "Abrir Chaos Mesh Dashboard no navegador", "command": "make chaos-ui", "platform": "local"},
+        {"description": "Executar teste de carga com k6 Web Dashboard ao vivo", "command": "make k6-ui", "platform": "local"},
+        {"description": "Executar Smoke Test rápido de validação E2E (k6)", "command": "make smoke-test", "platform": "local"},
+        {"description": "Gerar relatório gráfico HTML exportável do k6", "command": "make k6-report", "platform": "local"},
+        # Comandos Google Cloud (GCP)
+        {"description": "Disparar Terraform Apply no GCP via GitHub Actions", "command": "make gcp-up", "platform": "gcp"},
+        {"description": "Disparar Terraform Destroy no GCP via GitHub Actions", "command": "make gcp-down", "platform": "gcp"},
+        {"description": "Conectar kubectl ao cluster GKE (us-central1-a)", "command": f"gcloud container clusters get-credentials aiops-gke --zone us-central1-a --project {project_id}", "platform": "gcp"},
+        {"description": "Verificar workloads e serviços no namespace apps (GKE)", "command": "kubectl get pods,svc -n apps", "platform": "gcp"},
+        # Comandos CI/CD e Agentes de IA
+        {"description": "Demonstração completa de Self-Healing em loop fechado", "command": "make local-aiops-demo", "platform": "aiops"},
+        {"description": "Injetar anomalia de probe crash no cluster", "command": "make local-aiops-chaos SCENARIO=probe-crash", "platform": "aiops"},
+        {"description": "Executar Agente 1 (Diagnóstico IA de Logs & Métricas)", "command": "make local-aiops-analyze", "platform": "aiops"},
+        {"description": "Executar Agente 2 (Gerador de Pull Request & Fix)", "command": "make local-aiops-fix ISSUE=1", "platform": "aiops"},
+        {"description": "Executar Agente 3 (Validação da Correção)", "command": "make local-aiops-verify ISSUE=1", "platform": "aiops"},
+        {"description": "CLI unificado de Engenharia de Caos e Troubleshooting", "command": "make tshoot", "platform": "aiops"},
+    ]
 
 
 def run_cmd(cmd_list, timeout=10):
@@ -375,7 +376,8 @@ def sync_panel(target_env=None, do_open=False, generate_summary=False):
                 svc.pop("latest_report_url", None)
 
     # 4. Enriquecimento de comandos rápidos por plataforma
-    catalog["quick_commands"] = DEFAULT_QUICK_COMMANDS
+    project_id = os.getenv("GCP_PROJECT_ID") or catalog.get("project_id") or "<SEU_PROJECT_ID>"
+    catalog["quick_commands"] = build_quick_commands(project_id)
 
     # Escreve links.json
     with open(LINKS_JSON_PATH, "w", encoding="utf-8") as f:

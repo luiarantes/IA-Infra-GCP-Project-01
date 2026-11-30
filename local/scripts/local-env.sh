@@ -100,25 +100,25 @@ provision_workloads() {
     python3 "${SCRIPT_DIR}/apply_local_manifests.py"
 
     echo "⏳ [6/6] Aguardando inicialização e prontidão dos pods..."
-    kubectl rollout status deployment/metrics-server -n kube-system --timeout=90s || true
-    kubectl rollout status deployment/pubsub-emulator -n infra --timeout=90s || true
-    kubectl rollout status deployment/openobserve -n observability --timeout=90s || true
+    kubectl rollout status deployment/metrics-server -n kube-system --timeout=90s || echo "⚠️ Aviso: metrics-server ainda inicializando..."
+    kubectl rollout status deployment/pubsub-emulator -n infra --timeout=90s
+    kubectl rollout status deployment/openobserve -n observability --timeout=120s
     if [ "${MODE}" = "distributed" ]; then
-        kubectl rollout status deployment/minio -n infra --timeout=90s || true
+        kubectl rollout status deployment/minio -n infra --timeout=90s
     fi
-    kubectl rollout status deployment/tempo -n observability --timeout=90s || true
-    kubectl rollout status deployment/loki -n observability --timeout=90s || true
-    kubectl rollout status deployment/pyroscope -n observability --timeout=90s || true
-    kubectl rollout status deployment/grafana -n observability --timeout=90s || true
-    kubectl rollout status daemonset/beyla -n observability --timeout=90s || true
-    kubectl rollout status deployment/otel-collector -n observability --timeout=90s || true
-    kubectl rollout status deployment/gateway -n apps --timeout=90s || true
-    kubectl rollout status deployment/service-api -n apps --timeout=90s || true
-    kubectl rollout status deployment/service-worker -n apps --timeout=90s || true
-    kubectl rollout status deployment/service-downstream -n apps --timeout=90s || true
+    kubectl rollout status deployment/tempo -n observability --timeout=120s
+    kubectl rollout status deployment/loki -n observability --timeout=120s
+    kubectl rollout status deployment/pyroscope -n observability --timeout=120s
+    kubectl rollout status deployment/grafana -n observability --timeout=120s
+    kubectl rollout status daemonset/beyla -n observability --timeout=120s
+    kubectl rollout status deployment/otel-collector -n observability --timeout=120s
+    kubectl rollout status deployment/gateway -n apps --timeout=120s
+    kubectl rollout status deployment/service-api -n apps --timeout=120s
+    kubectl rollout status deployment/service-worker -n apps --timeout=120s
+    kubectl rollout status deployment/service-downstream -n apps --timeout=120s
     if [ -n "${APPS_REPO_DIR}" ] && [ -d "${APPS_REPO_DIR}/k8s" ]; then
-        kubectl rollout status deployment/buscacep-api -n apps --timeout=90s || true
-        kubectl rollout status deployment/buscacep-worker -n apps --timeout=90s || true
+        kubectl rollout status deployment/buscacep-api -n apps --timeout=120s
+        kubectl rollout status deployment/buscacep-worker -n apps --timeout=120s
     fi
 
     echo "🎛️ Sincronizando Painel de Controle AIOps..."
@@ -199,8 +199,9 @@ run_agent() {
     fi
     docker run --rm ${TTY_FLAG} \
       --network host \
-      -v "${KUBECONFIG_PATH}:/root/.kube/config:ro" \
+      -v "${KUBECONFIG_PATH}:/home/agent/.kube/config:ro" \
       -v "${INFRA_DIR}:/workspace" \
+      -e KUBECONFIG="/home/agent/.kube/config" \
       -e ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" \
       -e GH_TOKEN="${GH_TOKEN:-}" \
       aiops-agent-runner:local

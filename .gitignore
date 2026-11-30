@@ -29,14 +29,14 @@ service-account*.json
 # sincronizadas no Drive pra acesso em sessoes/chats futuros
 /notas-privadas/
 
-# Contexto pra sessoes de IA (Antigravity / Claude Code) - mesma logica do
-# notas-privadas/, nunca vai pro repo publico
+# Arquivos locais de contexto e configuracao de ambiente (fora do repositorio publico)
 /CLAUDE.md
 /GEMINI.md
 /AGENTS.md
 /.agents/
 /.gemini/
 /.claude/
+agents/findings/
 
 # Python / Cache / Chaos Gabarito
 __pycache__/

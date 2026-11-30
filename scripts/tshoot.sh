@@ -70,16 +70,16 @@ case "$cmd" in
         fi
         echo ""
         echo "2. Motor Ollama Local:"
-        if curl -s http://localhost:11434/api/version >/dev/null 2>&1; then
-            echo "   ✅ Ollama online em http://localhost:11434 (Versão: $(curl -s http://localhost:11434/api/version | jq -r .version 2>/dev/null || echo 'OK'))"
+        if curl -fsS http://localhost:11434/api/version >/dev/null 2>&1; then
+            echo "   ✅ Ollama online em http://localhost:11434 (Versão: $(curl -fsS http://localhost:11434/api/version | jq -r .version 2>/dev/null || echo 'OK'))"
             echo "   Modelos disponíveis:"
-            curl -s http://localhost:11434/api/tags | jq -r '.models[]?.name' 2>/dev/null || echo "   (nenhum modelo listado)"
+            curl -fsS http://localhost:11434/api/tags | jq -r '.models[]?.name' 2>/dev/null || echo "   (nenhum modelo listado)"
         else
             echo "   ⚠️ Ollama offline. Inicie com: make local-aiops-ollama-up"
         fi
         echo ""
         echo "3. OpenObserve:"
-        if curl -s http://localhost:5080/api/version >/dev/null 2>&1; then
+        if curl -fsS http://localhost:5080/healthz >/dev/null 2>&1; then
             echo "   ✅ OpenObserve online em http://localhost:5080"
         else
             echo "   ⚠️ OpenObserve não respondeu em http://localhost:5080"

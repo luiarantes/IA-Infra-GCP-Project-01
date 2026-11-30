@@ -5,7 +5,7 @@ window.AIOPS_DATA = {
   "cluster_name": "aiops-gke",
   "cluster_location": "us-central1-a",
   "active_env": "local",
-  "last_synced_at": "2026-11-29T02:02:54.882034+00:00",
+  "last_synced_at": "2026-11-30T14:29:55.015023+00:00",
   "services": [
     {
       "id": "openobserve",
@@ -16,7 +16,7 @@ window.AIOPS_DATA = {
       "icon": "activity",
       "local_url": "http://localhost:5080",
       "local_port": 5080,
-      "gcp_url": "http://localhost:5080",
+      "gcp_url": "http://<PENDING>:5080",
       "credentials": {
         "user": "admin@example.com",
         "pass": "<secret: openobserve-credentials>"
@@ -37,7 +37,7 @@ window.AIOPS_DATA = {
       "icon": "bar-chart",
       "local_url": "http://localhost:3000",
       "local_port": 3000,
-      "gcp_url": "http://localhost:3000",
+      "gcp_url": "http://<PENDING>:3000",
       "credentials": {
         "user": "admin",
         "pass": "<secret: grafana-credentials>"
@@ -58,7 +58,7 @@ window.AIOPS_DATA = {
       "icon": "flame",
       "local_url": "http://localhost:4040",
       "local_port": 4040,
-      "gcp_url": "http://localhost:4040",
+      "gcp_url": "http://<PENDING>:4040",
       "credentials": null,
       "health_path": null,
       "is_external": false,
@@ -76,7 +76,7 @@ window.AIOPS_DATA = {
       "icon": "zap",
       "local_url": "http://localhost:2333",
       "local_port": 2333,
-      "gcp_url": "http://localhost:2333",
+      "gcp_url": "http://<PENDING>:2333",
       "credentials": null,
       "health_path": "/api/common/version",
       "is_external": false,
