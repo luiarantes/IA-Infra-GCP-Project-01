@@ -46,17 +46,31 @@ spec:
             - name: ZO_DATA_DIR
               value: "/data"
             - name: ZO_MEMORY_CACHE_MAX_SIZE
-              value: "512"
+              value: "256"
           ports:
             - containerPort: 5080
               name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            failureThreshold: 18
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            failureThreshold: 4
           resources:
             requests:
               cpu: 100m
               memory: 256Mi
             limits:
               cpu: 1000m
-              memory: 1Gi
+              memory: 1536Mi
           volumeMounts:
             - name: data
               mountPath: /data

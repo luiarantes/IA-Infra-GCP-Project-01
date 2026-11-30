@@ -100,10 +100,18 @@ jobs:
         run: |
           set -euo pipefail
           echo "🧪 Testando Gateway da Infra..."
-          curl --fail -X POST http://localhost:8080/work -H "Content-Type: application/json" -d '{"origem":"ci-github-actions"}'
+          curl -fsS --retry 5 --retry-delay 2 --retry-all-errors \
+            -X POST http://localhost:8080/work \
+            -H "Content-Type: application/json" \
+            -d '{"origem":"ci-github-actions"}'
           echo ""
           echo "🧪 Testando OpenObserve Healthcheck..."
-          curl --fail http://localhost:5080/healthz
+          curl -fsS --retry 5 --retry-delay 2 --retry-all-errors http://localhost:5080/healthz || {
+            echo "❌ OpenObserve falhou ao responder; inspecionando estado do pod:"
+            kubectl get pods -n observability -o wide || true
+            kubectl describe pod -l app=openobserve -n observability || true
+            exit 1
+          }
           echo ""
           echo "✅ Todos os testes de validação local passaram com sucesso!"
 
