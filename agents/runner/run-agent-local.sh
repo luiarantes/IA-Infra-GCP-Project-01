@@ -5,7 +5,7 @@ echo "========================================================"
 echo "    AIOps Self-Healing Agent Runner (Local Container)   "
 echo "========================================================"
 
-export KUBECONFIG="${KUBECONFIG:-/root/.kube/config}"
+export KUBECONFIG="${KUBECONFIG:-${HOME:-/home/agent}/.kube/config}"
 
 if ! kubectl cluster-info >/dev/null 2>&1; then
     echo "❌ Erro: Não foi possível conectar ao cluster Kubernetes."

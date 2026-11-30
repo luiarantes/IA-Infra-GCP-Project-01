@@ -157,6 +157,7 @@ class ToolRegistry:
             "--user",
             "-f",
             "--filename",
+            "--follow",
             "-k",
             "--kustomize",
         }
@@ -167,6 +168,8 @@ class ToolRegistry:
             flag_name = lower_tok.split("=", 1)[0]
             if flag_name in blocked_flags:
                 return f"Erro: Flag '{flag_name}' não é permitida via kubectl_inspect."
+            if lower_tok.startswith("-") and not lower_tok.startswith("--") and lower_tok[:2] in {"-s", "-f", "-k"}:
+                return f"Erro: Flag curta '{lower_tok[:2]}' não é permitida via kubectl_inspect."
             if not lower_tok.startswith("-"):
                 for item in lower_tok.split(","):
                     res_type = item.split("/", 1)[0].split(".", 1)[0]
@@ -270,15 +273,17 @@ class ToolRegistry:
         rel_path = os.path.relpath(abs_path, WORKSPACE_DIR).replace("\\", "/")
         rel_parts = rel_path.split("/")
         base_name = rel_parts[-1]
+        blocked_dirs = {".git", "notas-privadas", ".ground-truth", ".agents", ".gemini", ".claude"}
+        blocked_files = {".env", "GEMINI.md", "CLAUDE.md", "AGENTS.md"}
         if (
-            ".git" in rel_parts
-            or "notas-privadas" in rel_parts
-            or base_name == ".env"
+            bool(blocked_dirs.intersection(rel_parts))
+            or base_name in blocked_files
             or base_name.startswith(".env.")
             or ".tfstate" in base_name
             or base_name.endswith(".tfvars")
             or base_name.endswith("-key.json")
             or base_name.endswith("-credentials.json")
+            or (base_name.startswith("service-account") and base_name.endswith(".json"))
         ):
             return "Erro: Leitura de arquivos sensíveis ou internos não é permitida."
         if not os.path.isfile(abs_path):
