@@ -13,16 +13,17 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Criar usuario nao-root para seguranca em producao
-RUN useradd -u 1000 -m appuser
+# Criar usuario nao-root com UID numerico para compatibilidade com runAsNonRoot
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser
 
 COPY --from=builder /root/.local /home/appuser/.local
 COPY app /app/app
+RUN chmod -R a+rX /app /home/appuser/.local
 
 ENV PATH=/home/appuser/.local/bin:$PATH
 ENV PYTHONUNBUFFERED=1
 
-USER appuser
+USER 10001
 
 EXPOSE 8080
 

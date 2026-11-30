@@ -1,7 +1,9 @@
+import asyncio
 import logging
 import os
 import random
-import time
+from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from opentelemetry import trace
@@ -45,6 +47,7 @@ if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
 trace.set_tracer_provider(provider)
 
 # 2. Logging OTel
+logger_provider: Any = None
 if OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:
     try:
         from opentelemetry._logs import set_logger_provider
@@ -85,24 +88,35 @@ if PYROSCOPE_SERVER_ADDRESS:
     except Exception as exc:
         logger.warning("Nao foi possivel inicializar Pyroscope: %s", exc)
 
-app = FastAPI(title="service-downstream")
+
+@asynccontextmanager
+async def lifespan(_application: FastAPI):
+    try:
+        yield
+    finally:
+        provider.shutdown()
+        if logger_provider is not None:
+            logger_provider.shutdown()
+
+
+app = FastAPI(title="service-downstream", lifespan=lifespan)
 FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz")
 
 
 @app.get("/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 
 @app.get("/readyz")
-def readyz():
+async def readyz():
     return {"status": "ok"}
 
 
 @app.post("/process")
-def process(payload: dict):
-    # Simula uma dependencia externa com variacao de latencia
-    time.sleep(random.uniform(0.05, 0.3))
+async def process(payload: dict):
+    # Simula uma dependencia externa com variacao de latencia sem bloquear event loop
+    await asyncio.sleep(random.uniform(0.05, 0.3))
 
     request_id = payload.get("request_id")
     logger.info("processado: %s", request_id)

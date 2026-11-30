@@ -1,11 +1,14 @@
 import json
 import logging
 import os
+import threading
 import uuid
+from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from google.cloud import pubsub_v1
+from google.cloud.pubsub_v1 import PublisherClient
 from opentelemetry import propagate, trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.sdk.resources import Resource
@@ -49,6 +52,7 @@ if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
 trace.set_tracer_provider(provider)
 
 # 2. Logging OTel
+logger_provider: Any = None
 if OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:
     try:
         from opentelemetry._logs import set_logger_provider
@@ -89,28 +93,52 @@ if PYROSCOPE_SERVER_ADDRESS:
     except Exception as exc:
         logger.warning("Nao foi possivel inicializar Pyroscope: %s", exc)
 
-app = FastAPI(title="service-api")
-FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz")
+_publisher_lock = threading.Lock()
+_publisher: PublisherClient | None = None
+_topic_path: str | None = None
 
-publisher = pubsub_v1.PublisherClient()
-topic_path = publisher.topic_path(PROJECT_ID, PUBSUB_TOPIC)
 
-# Se estiver em modo emulador, garante a existência do tópico no boot
-if PUBSUB_EMULATOR_HOST:
+def _get_publisher() -> tuple[PublisherClient, str]:
+    global _publisher, _topic_path
+    if _publisher is not None and _topic_path is not None:
+        return _publisher, _topic_path
+    with _publisher_lock:
+        if _publisher is None:
+            client = PublisherClient()
+            path = client.topic_path(PROJECT_ID, PUBSUB_TOPIC)
+            if PUBSUB_EMULATOR_HOST:
+                try:
+                    client.create_topic(request={"name": path})
+                    logger.info("Tópico criado no emulador Pub/Sub: %s", path)
+                except Exception as exc:
+                    logger.debug("Tópico já existente ou aguardando criação: %s", exc)
+            _publisher = client
+            _topic_path = path
+    assert _publisher is not None and _topic_path is not None
+    return _publisher, _topic_path
+
+
+@asynccontextmanager
+async def lifespan(_application: FastAPI):
     try:
-        publisher.create_topic(request={"name": topic_path})
-        logger.info("Tópico criado no emulador Pub/Sub: %s", topic_path)
-    except Exception as exc:
-        logger.debug("Tópico já existente ou aguardando criação: %s", exc)
+        yield
+    finally:
+        provider.shutdown()
+        if logger_provider is not None:
+            logger_provider.shutdown()
+
+
+app = FastAPI(title="service-api", lifespan=lifespan)
+FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz")
 
 
 @app.get("/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 
 @app.get("/readyz")
-def readyz():
+async def readyz():
     return {"status": "ok"}
 
 
@@ -123,6 +151,7 @@ def work(payload: dict | None = None):
     carrier: dict[str, str] = {}
     propagate.inject(carrier)
 
+    publisher, topic_path = _get_publisher()
     future = publisher.publish(topic_path, json.dumps(message).encode("utf-8"), **carrier)
     future.result(timeout=10)
 

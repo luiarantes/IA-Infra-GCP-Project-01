@@ -19,9 +19,18 @@ spec:
         app: service-downstream
     spec:
       serviceAccountName: microservices-trace-ksa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: service-downstream
           image: ${IMAGE}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - name: http
               containerPort: 8080

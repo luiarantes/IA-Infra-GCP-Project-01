@@ -1,6 +1,8 @@
+import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from typing import Any
 
 from fastapi import FastAPI, status
 from opentelemetry import trace
@@ -12,7 +14,32 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_fastapi_instrumentator import Instrumentator
 
 SERVICE_NAME = os.getenv("SERVICE_NAME", "sample-microservice")
-OTEL_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318/v1/traces")
+OTEL_ENDPOINT = os.getenv(
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "http://otel-collector.observability:4318/v1/traces",
+)
+OTEL_LOGS_ENDPOINT = os.getenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+PYROSCOPE_SERVER_ADDRESS = os.getenv("PYROSCOPE_SERVER_ADDRESS")
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "time": self.formatTime(record, self.datefmt),
+            "level": record.levelname,
+            "service": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+# Configurar Logging Estruturado com serializacao JSON segura
+root_handler = logging.StreamHandler()
+root_handler.setFormatter(JsonFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[root_handler], force=True)
+logger = logging.getLogger(SERVICE_NAME)
 
 # Configurar OpenTelemetry Tracing
 resource = Resource.create({"service.name": SERVICE_NAME})
@@ -23,19 +50,50 @@ if OTEL_ENDPOINT:
 trace.set_tracer_provider(provider)
 tracer = trace.get_tracer(SERVICE_NAME)
 
-# Configurar Logging Estruturado
-logging.basicConfig(
-    level=logging.INFO,
-    format='{"time":"%(asctime)s", "level":"%(levelname)s", "service":"%(name)s", "message":"%(message)s"}'
-)
-logger = logging.getLogger(SERVICE_NAME)
+# Configurar OpenTelemetry Logging (OTLP) quando endpoint estiver configurado
+logger_provider: Any = None
+if OTEL_LOGS_ENDPOINT:
+    try:
+        from opentelemetry._logs import set_logger_provider
+        from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+        from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
+        from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+
+        logger_provider = LoggerProvider(resource=resource)
+        set_logger_provider(logger_provider)
+        logger_provider.add_log_record_processor(
+            BatchLogRecordProcessor(OTLPLogExporter(endpoint=OTEL_LOGS_ENDPOINT))
+        )
+        logging.getLogger().addHandler(LoggingHandler(level=logging.INFO, logger_provider=logger_provider))
+        logger.info("Logging OTel habilitado via OTLP: %s", OTEL_LOGS_ENDPOINT)
+    except Exception as exc:
+        logger.warning("Nao foi possivel inicializar OTLPLogExporter: %s", exc)
+
+# Configurar Continuous Profiling (Pyroscope) quando endereco estiver configurado
+if PYROSCOPE_SERVER_ADDRESS:
+    try:
+        import pyroscope
+
+        pyroscope.configure(
+            application_name=SERVICE_NAME,
+            server_address=PYROSCOPE_SERVER_ADDRESS,
+            tags={"service_name": SERVICE_NAME},
+        )
+        logger.info("Pyroscope continuous profiling habilitado: %s", PYROSCOPE_SERVER_ADDRESS)
+    except Exception as exc:
+        logger.warning("Nao foi possivel inicializar Pyroscope: %s", exc)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    logger.info(f"Iniciando servico {SERVICE_NAME}...")
-    yield
-    logger.info(f"Finalizando servico {SERVICE_NAME}...")
+async def lifespan(_app: FastAPI):
+    logger.info("Iniciando servico %s...", SERVICE_NAME)
+    try:
+        yield
+    finally:
+        logger.info("Finalizando servico %s...", SERVICE_NAME)
+        provider.shutdown()
+        if logger_provider is not None:
+            logger_provider.shutdown()
 
 
 app = FastAPI(title=SERVICE_NAME, lifespan=lifespan)
@@ -47,7 +105,7 @@ Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 FastAPIInstrumentor.instrument_app(
     app,
     tracer_provider=provider,
-    excluded_urls="healthz,readyz,metrics"
+    excluded_urls="healthz,readyz,metrics",
 )
 
 
@@ -68,5 +126,5 @@ async def get_data():
         return {
             "message": "Dados processados com sucesso!",
             "service": SERVICE_NAME,
-            "version": "1.0.0"
+            "version": "1.0.1",
         }

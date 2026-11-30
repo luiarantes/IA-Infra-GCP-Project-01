@@ -1,8 +1,12 @@
+import json
 import logging
 import os
+import re
+from contextlib import asynccontextmanager
+from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from opentelemetry import trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
@@ -21,6 +25,9 @@ PROJECT_ID = os.environ.get("PROJECT_ID", "aiops-local")
 OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
 OTEL_EXPORTER_OTLP_LOGS_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
 ENABLE_CLOUD_TRACE = os.environ.get("ENABLE_CLOUD_TRACE", "true").lower() == "true"
+
+MAX_WORK_PAYLOAD_BYTES = 65536
+CEP_PATTERN = re.compile(r"^\d{5}-?\d{3}$")
 
 resource = Resource.create({"service.name": "gateway"})
 
@@ -49,6 +56,7 @@ if ENABLE_CLOUD_TRACE and PROJECT_ID != "aiops-local":
 trace.set_tracer_provider(provider)
 
 # 2. Logging OTel
+logger_provider: Any = None
 if OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:
     try:
         from opentelemetry._logs import set_logger_provider
@@ -91,31 +99,70 @@ if PYROSCOPE_SERVER_ADDRESS:
 
 HTTPXClientInstrumentor().instrument()
 
-app = FastAPI(title="gateway")
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    application.state.http_client = httpx.AsyncClient(
+        timeout=10.0,
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20),
+    )
+    try:
+        yield
+    finally:
+        await application.state.http_client.aclose()
+        provider.shutdown()
+        if logger_provider is not None:
+            logger_provider.shutdown()
+
+
+app = FastAPI(title="gateway", lifespan=lifespan)
 FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz")
 
 
 @app.get("/healthz")
-def healthz():
+async def healthz():
     return {"status": "ok"}
 
 
 @app.get("/readyz")
-def readyz():
+async def readyz():
     return {"status": "ok"}
 
 
 @app.post("/work")
-async def work(payload: dict | None = None):
+async def work(request: Request):
     span = trace.get_current_span()
     trace_id = format(span.get_span_context().trace_id, "032x")
 
-    async with httpx.AsyncClient(timeout=5.0) as client:
+    content_length = request.headers.get("content-length")
+    if content_length:
         try:
-            response = await client.post(f"{SERVICE_API_URL}/work", json=payload or {})
-        except httpx.HTTPError as exc:
-            logger.error("falha ao chamar service-api: %s", exc)
-            raise HTTPException(status_code=502, detail="service-api indisponivel") from exc
+            if int(content_length) > MAX_WORK_PAYLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="Payload excede limite de 64 KB")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Cabecalho Content-Length invalido") from exc
+
+    raw_body = await request.body()
+    if len(raw_body) > MAX_WORK_PAYLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Payload excede limite de 64 KB")
+
+    payload: dict[str, Any] = {}
+    if raw_body:
+        try:
+            parsed = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Payload JSON invalido") from exc
+        if parsed is not None:
+            if not isinstance(parsed, dict):
+                raise HTTPException(status_code=422, detail="Payload deve ser um objeto JSON")
+            payload = parsed
+
+    client: httpx.AsyncClient = request.app.state.http_client
+    try:
+        response = await client.post(f"{SERVICE_API_URL}/work", json=payload, timeout=5.0)
+    except httpx.HTTPError as exc:
+        logger.error("falha ao chamar service-api: %s", exc)
+        raise HTTPException(status_code=502, detail="service-api indisponivel") from exc
 
     try:
         body = response.json()
@@ -127,16 +174,22 @@ async def work(payload: dict | None = None):
 
 
 @app.get("/api/cep/{cep}")
-async def get_cep(cep: str):
+async def get_cep(cep: str, request: Request):
+    if not CEP_PATTERN.fullmatch(cep):
+        raise HTTPException(
+            status_code=400,
+            detail="CEP invalido. Informe 8 digitos (ex: 01001000 ou 01001-000).",
+        )
+
     span = trace.get_current_span()
     trace_id = format(span.get_span_context().trace_id, "032x")
 
-    async with httpx.AsyncClient(timeout=10.0) as client:
-        try:
-            response = await client.get(f"{BUSCACEP_API_URL}/api/cep/{cep}")
-        except httpx.HTTPError as exc:
-            logger.error("falha ao chamar buscacep-api: %s", exc)
-            raise HTTPException(status_code=502, detail="buscacep-api indisponivel") from exc
+    client: httpx.AsyncClient = request.app.state.http_client
+    try:
+        response = await client.get(f"{BUSCACEP_API_URL}/api/cep/{cep}", timeout=10.0)
+    except httpx.HTTPError as exc:
+        logger.error("falha ao chamar buscacep-api: %s", exc)
+        raise HTTPException(status_code=502, detail="buscacep-api indisponivel") from exc
 
     logger.info("trace_id=%s rota=/api/cep/%s status=%s", trace_id, cep, response.status_code)
     try:

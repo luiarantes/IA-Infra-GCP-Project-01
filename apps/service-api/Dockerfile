@@ -7,8 +7,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY main.py .
 
-RUN useradd --create-home --shell /usr/sbin/nologin appuser && chown -R appuser:appuser /app
-USER appuser
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin appuser && chmod -R a+rX /app
+USER 10001
 
 EXPOSE 8080
 

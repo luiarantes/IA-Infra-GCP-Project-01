@@ -3,11 +3,13 @@ import logging
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
+from typing import Any
 
 import requests
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
-from google.cloud import pubsub_v1
+from google.cloud.pubsub_v1 import PublisherClient, SubscriberClient
 from opentelemetry import propagate, trace
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
@@ -55,6 +57,7 @@ trace.set_tracer_provider(provider)
 tracer = trace.get_tracer(__name__)
 
 # 2. Logging OTel
+logger_provider: Any = None
 if OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:
     try:
         from opentelemetry._logs import set_logger_provider
@@ -97,13 +100,14 @@ if PYROSCOPE_SERVER_ADDRESS:
 
 RequestsInstrumentor().instrument()
 
-app = FastAPI(title="service-worker")
-FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz")
-
+_http_session = requests.Session()
 _subscriber_started = threading.Event()
+_subscriber_failed = threading.Event()
+_shutdown_requested = threading.Event()
+_streaming_pull_future: Any = None
 
 
-def handle_message(message: "pubsub_v1.subscriber.message.Message") -> None:
+def handle_message(message: Any) -> None:
     carrier = dict(message.attributes)
     ctx = propagate.extract(carrier)
 
@@ -113,7 +117,7 @@ def handle_message(message: "pubsub_v1.subscriber.message.Message") -> None:
             request_id = body.get("request_id")
             logger.info("mensagem recebida: %s", request_id)
 
-            response = requests.post(
+            response = _http_session.post(
                 f"{SERVICE_DOWNSTREAM_URL}/process",
                 json=body,
                 timeout=5,
@@ -127,16 +131,19 @@ def handle_message(message: "pubsub_v1.subscriber.message.Message") -> None:
             message.nack()
 
 
-def _iniciar_subscriber():
+def _iniciar_subscriber() -> None:
+    global _streaming_pull_future
     from google.api_core.exceptions import AlreadyExists
 
-    subscriber = pubsub_v1.SubscriberClient()
+    subscriber = SubscriberClient()
     subscription_path = subscriber.subscription_path(PROJECT_ID, PUBSUB_SUBSCRIPTION)
 
     if PUBSUB_EMULATOR_HOST:
-        publisher = pubsub_v1.PublisherClient()
+        publisher = PublisherClient()
         topic_path = publisher.topic_path(PROJECT_ID, PUBSUB_TOPIC)
         for tentativa in range(1, 15):
+            if _shutdown_requested.is_set():
+                return
             try:
                 try:
                     publisher.create_topic(request={"name": topic_path})
@@ -152,28 +159,53 @@ def _iniciar_subscriber():
                 time.sleep(2)
 
     streaming_pull_future = subscriber.subscribe(subscription_path, callback=handle_message)
+    _streaming_pull_future = streaming_pull_future
     _subscriber_started.set()
     logger.info("subscriber iniciado em %s", subscription_path)
     try:
         streaming_pull_future.result()
     except Exception:
-        logger.exception("streaming pull encerrado inesperadamente; marcando worker como nao pronto")
+        if _shutdown_requested.is_set():
+            logger.info("streaming pull encerrado de forma limpa durante shutdown")
+        else:
+            logger.exception("streaming pull encerrado inesperadamente; marcando worker como nao saudavel")
+            _subscriber_failed.set()
+    finally:
         _subscriber_started.clear()
         streaming_pull_future.cancel()
+        subscriber.close()
 
 
-@app.on_event("startup")
-def startup_event():
-    threading.Thread(target=_iniciar_subscriber, daemon=True).start()
+@asynccontextmanager
+async def lifespan(_application: FastAPI):
+    thread = threading.Thread(target=_iniciar_subscriber, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        _shutdown_requested.set()
+        _subscriber_started.clear()
+        if _streaming_pull_future is not None:
+            _streaming_pull_future.cancel()
+        _http_session.close()
+        provider.shutdown()
+        if logger_provider is not None:
+            logger_provider.shutdown()
+
+
+app = FastAPI(title="service-worker", lifespan=lifespan)
+FastAPIInstrumentor.instrument_app(app, excluded_urls="healthz,readyz")
 
 
 @app.get("/healthz")
-def healthz():
+async def healthz():
+    if _subscriber_failed.is_set():
+        return JSONResponse(content={"status": "unhealthy"}, status_code=503)
     return {"status": "ok"}
 
 
 @app.get("/readyz")
-def readyz():
+async def readyz():
     if not _subscriber_started.is_set():
         return JSONResponse(content={"status": "not ready"}, status_code=503)
     return {"status": "ok"}
