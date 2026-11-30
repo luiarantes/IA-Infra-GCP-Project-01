@@ -188,7 +188,7 @@ resource "google_monitoring_alert_policy" "http_5xx_errors" {
     display_name = "erros 5xx nos ultimos 5 minutos"
 
     condition_prometheus_query_language {
-      query    = "sum(rate(http_requests_total{status=~\"5..\", pod=~\"${var.pod_name_regex}\"}[5m])) > ${var.http_5xx_rate_threshold}"
+      query    = "sum(rate(http_requests_total{status=~\"5..\", cluster=\"${var.cluster_name}\", namespace=\"${var.namespace}\", pod=~\"${var.pod_name_regex}\"}[5m])) > ${var.http_5xx_rate_threshold}"
       duration = "60s"
     }
   }
@@ -213,7 +213,7 @@ resource "google_monitoring_alert_policy" "high_latency" {
     display_name = "p95 de latencia acima do limite"
 
     condition_prometheus_query_language {
-      query    = "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{pod=~\"${var.pod_name_regex}\"}[5m])) by (le)) > ${var.latency_p95_threshold_seconds}"
+      query    = "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket{cluster=\"${var.cluster_name}\", namespace=\"${var.namespace}\", pod=~\"${var.pod_name_regex}\"}[5m])) by (le)) > ${var.latency_p95_threshold_seconds}"
       duration = "60s"
     }
   }

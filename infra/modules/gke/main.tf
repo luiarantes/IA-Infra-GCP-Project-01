@@ -79,8 +79,8 @@ resource "google_container_node_pool" "spot_nodes" {
   node_config {
     spot            = true
     machine_type    = var.machine_type
-    disk_size_gb    = 30
-    disk_type       = "pd-standard"
+    disk_size_gb    = 50
+    disk_type       = "pd-balanced"
     service_account = google_service_account.gke_nodes.email
 
     oauth_scopes = [

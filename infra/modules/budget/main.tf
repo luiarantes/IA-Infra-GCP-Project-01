@@ -5,6 +5,16 @@ resource "google_pubsub_topic" "budget_alerts" {
   name    = "budget-alerts"
 }
 
+# Concede ao servico de Cloud Billing Budgets permissao explicita para publicar
+# no topico (via Terraform essa concessao nao e automatica como na Console Web).
+resource "google_pubsub_topic_iam_member" "billing_budgets_publisher" {
+  count   = var.enable_budget_alert ? 1 : 0
+  project = var.project_id
+  topic   = google_pubsub_topic.budget_alerts[0].name
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:billing-budgets@system.gserviceaccount.com"
+}
+
 # Subscription pull (nao push) - o workflow de failsafe de custo (fase 7)
 # le mensagens daqui periodicamente via GitHub Actions, usando a mesma
 # identidade WIF do resto do projeto. Deliberadamente pull em vez de push
@@ -52,4 +62,6 @@ resource "google_billing_budget" "this" {
     pubsub_topic                   = google_pubsub_topic.budget_alerts[0].id
     disable_default_iam_recipients = false
   }
+
+  depends_on = [google_pubsub_topic_iam_member.billing_budgets_publisher]
 }

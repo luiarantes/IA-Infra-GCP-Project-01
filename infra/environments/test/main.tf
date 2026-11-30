@@ -102,11 +102,9 @@ module "observability_microservices" {
   depends_on = [module.gke]
 }
 
-# Identidade do GCP para os pods do fluxo de microsservicos (fase 8.1)
-# publicarem/consumirem do Pub/Sub sem credencial estatica. Usada por
-# service-api e service-worker, os unicos que falam com o Pub/Sub - a
-# fase 8.2 adiciona roles/cloudtrace.agent aqui tambem, ja que esses
-# dois tambem exportam trace.
+# Identidade do GCP para os pods do fluxo de microsservicos (fase 8.1).
+# As permissoes de Pub/Sub sao concedidas por recurso especifico em pubsub.tf
+# (principio do menor privilegio — impede acesso ao topico budget-alerts).
 module "microservices_workload_identity" {
   source = "../../modules/workload-identity"
 
@@ -115,8 +113,6 @@ module "microservices_workload_identity" {
   ksa_name       = "microservices-ksa"
   namespace      = "apps"
   roles = [
-    "roles/pubsub.publisher",
-    "roles/pubsub.subscriber",
     "roles/cloudtrace.agent",
   ]
 
@@ -144,9 +140,8 @@ module "microservices_trace_workload_identity" {
 
 # =============================================================================
 # BuscaCEP — identidade de runtime dos pods
-# Publisher (API) e subscriber (worker) compartilham a mesma KSA; roles
-# distintas ficam no escopo de projeto, nao por topico, o que e suficiente
-# para um ambiente de teste com um unico projeto.
+# Permissoes Pub/Sub concedidas estritamente no topico/subscription do BuscaCEP
+# abaixo (evitando acesso em escopo de projeto a fila budget-alerts-failsafe-pull).
 # =============================================================================
 module "buscacep_workload_identity" {
   source = "../../modules/workload-identity"
@@ -156,8 +151,6 @@ module "buscacep_workload_identity" {
   ksa_name       = "buscacep-ksa"
   namespace      = "apps"
   roles = [
-    "roles/pubsub.publisher",
-    "roles/pubsub.subscriber",
     "roles/cloudtrace.agent",
   ]
 
@@ -229,6 +222,20 @@ resource "google_pubsub_subscription_iam_member" "pubsub_sa_dlq_subscriber" {
   member       = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
+resource "google_pubsub_topic_iam_member" "buscacep_publisher" {
+  project = var.project_id
+  topic   = google_pubsub_topic.buscacep.name
+  role    = "roles/pubsub.publisher"
+  member  = "serviceAccount:${module.buscacep_workload_identity.gsa_email}"
+}
+
+resource "google_pubsub_subscription_iam_member" "buscacep_subscriber" {
+  project      = var.project_id
+  subscription = google_pubsub_subscription.buscacep.name
+  role         = "roles/pubsub.subscriber"
+  member       = "serviceAccount:${module.buscacep_workload_identity.gsa_email}"
+}
+
 # =============================================================================
 # BuscaCEP — observabilidade
 # Mesmas metricas HTTP (5xx/latencia) que o podinfo; o worker nao expoe
@@ -256,6 +263,8 @@ resource "google_service_account" "apps_deploy" {
   project      = var.project_id
   account_id   = "apps-deploy"
   display_name = "Apps Deploy — CI/CD dos repos de aplicacao"
+
+  depends_on = [google_project_service.apis]
 }
 
 resource "google_project_iam_member" "apps_deploy_roles" {
