@@ -41,11 +41,35 @@ env:
   CLUSTER_LOCATION: us-central1-a
   GCP_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
 
+concurrency:
+  group: agent-evaluator-${{ github.event.inputs.issue_number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   evaluate-resilience:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: "Validar parâmetros numéricos de entrada"
+        env:
+          ISSUE_NUMBER: ${{ github.event.inputs.issue_number }}
+          PR_NUMBER: ${{ github.event.inputs.pr_number }}
+          CHAOS_RUN_ID: ${{ github.event.inputs.chaos_run_id }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "${ISSUE_NUMBER}" | grep -qE '^[0-9]+$'; then
+            echo "❌ Erro: issue_number inválido ('${ISSUE_NUMBER}')."
+            exit 1
+          fi
+          if [ -n "${PR_NUMBER}" ] && ! printf '%s' "${PR_NUMBER}" | grep -qE '^[0-9]+$'; then
+            echo "❌ Erro: pr_number inválido ('${PR_NUMBER}')."
+            exit 1
+          fi
+          if [ -n "${CHAOS_RUN_ID}" ] && ! printf '%s' "${CHAOS_RUN_ID}" | grep -qE '^[0-9]+$'; then
+            echo "❌ Erro: chaos_run_id inválido ('${CHAOS_RUN_ID}')."
+            exit 1
+          fi
 
       - id: auth
         uses: google-github-actions/auth@v2
@@ -100,8 +124,8 @@ jobs:
 
           echo "⏳ Aguardando endpoint do Ollama GPU..."
           CONNECTED=false
-          for i in {1..30}; do
-            if curl -s http://localhost:11434/api/version >/dev/null 2>&1; then
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:11434/api/version >/dev/null 2>&1; then
               echo "✅ Conexão com o Ollama GPU estabelecida com sucesso!"
               CONNECTED=true
               break

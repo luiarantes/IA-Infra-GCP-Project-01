@@ -20,6 +20,10 @@ permissions:
   actions: write
   issues: write
 
+concurrency:
+  group: cost-failsafe
+  cancel-in-progress: false
+
 env:
   GCP_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
 
@@ -47,7 +51,7 @@ jobs:
             if grep -q "NOT_FOUND" /tmp/pubsub_error.log; then
               echo "Subscription de orcamento nao encontrada: ambiente destruido, nada a vigiar."
               echo "ratio=0" >> "$GITHUB_OUTPUT"
-              echo "ack_ids=" >> "$GITHUB_OUTPUT"
+              echo "msg_count=0" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             # Qualquer outro erro (permissao, rede) continua derrubando o
@@ -64,11 +68,11 @@ jobs:
             | max // 0
           ' /tmp/pubsub_messages.json)
 
-          ACK_IDS=$(jq -r '[.[]?.ackId // empty] | join(" ")' /tmp/pubsub_messages.json)
+          MSG_COUNT=$(jq -r '[.[]?.ackId // empty] | length' /tmp/pubsub_messages.json)
 
-          echo "Maior razao custo/orcamento encontrada nas mensagens: $RATIO"
+          echo "Maior razao custo/orcamento encontrada nas mensagens: $RATIO (mensagens=${MSG_COUNT})"
           echo "ratio=${RATIO}" >> "$GITHUB_OUTPUT"
-          echo "ack_ids=${ACK_IDS}" >> "$GITHUB_OUTPUT"
+          echo "msg_count=${MSG_COUNT}" >> "$GITHUB_OUTPUT"
 
       - name: Disparar destroy automatico (orcamento atingido)
         if: fromJSON(steps.pull.outputs.ratio) >= 1
@@ -88,14 +92,14 @@ jobs:
             --label cost-failsafe || true
 
       - name: Confirmar (ack) mensagens processadas com sucesso
-        if: steps.pull.outputs.ack_ids != ''
-        env:
-          ACK_IDS: ${{ steps.pull.outputs.ack_ids }}
+        if: fromJSON(steps.pull.outputs.msg_count) > 0
         run: |
           set -euo pipefail
-          read -r -a ACK_ARRAY <<< "${ACK_IDS}"
-          if [ "${#ACK_ARRAY[@]}" -gt 0 ]; then
+          # Usa delimitador explícito TAB (^<TAB>^) do gcloud topic escaping para
+          # suportar com segurança ackIds contendo vírgulas ou dois-pontos.
+          TAB_JOINED=$(jq -r '[.[]?.ackId // empty] | join("\t")' /tmp/pubsub_messages.json)
+          if [ -n "${TAB_JOINED}" ]; then
             gcloud pubsub subscriptions ack budget-alerts-failsafe-pull \
-              --ack-ids="$(IFS=,; echo "${ACK_ARRAY[*]}")" \
+              --ack-ids=$'^\t^'"${TAB_JOINED}" \
               --project="${GCP_PROJECT}"
           fi

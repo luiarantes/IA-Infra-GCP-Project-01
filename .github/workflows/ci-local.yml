@@ -7,9 +7,13 @@ on:
     branches: [main]
     paths:
       - "apps/**"
+      - "agents/**"
+      - "chaos-test/**"
       - "observability/**"
-      - "infra/environments/local/**"
+      - "infra/**"
       - "local/**"
+      - "scripts/**"
+      - "templates/**"
       - ".github/workflows/ci-local.yml"
   workflow_dispatch: {}
 
@@ -36,7 +40,19 @@ jobs:
 
       - name: Verificar Tipagem Estática (Mypy)
         run: |
-          mypy --ignore-missing-imports --warn-return-any agents/engine/agent_runner.py chaos-test/chaos_randomizer.py scripts/sync_control_panel.py local/scripts/apply_local_manifests.py
+          set -euo pipefail
+          for py_file in \
+            agents/engine/agent_runner.py \
+            chaos-test/chaos_randomizer.py \
+            scripts/sync_control_panel.py \
+            local/scripts/apply_local_manifests.py \
+            apps/gateway/main.py \
+            apps/service-api/main.py \
+            apps/service-worker/main.py \
+            apps/service-downstream/main.py \
+            templates/microservice-template/app/main.py; do
+            mypy --ignore-missing-imports --warn-return-any "$py_file"
+          done
 
       - name: Verificar Formatação Terraform
         run: terraform fmt -check -recursive infra
@@ -61,11 +77,14 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSLo ./kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
-          echo "d43b5d56468c8d7a64d523915a3f3a00b31c158a4ef7e2a8981b6844398089f0  ./kind" | sha256sum -c - || true
+          echo "b89aada5a39d620da3fcd16435b7f28d858927dd53f92cbac77686b0588b600d  ./kind" | sha256sum -c -
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
           if ! command -v kubectl >/dev/null 2>&1; then
             curl -fsSLo ./kubectl "https://dl.k8s.io/release/v1.31.2/bin/linux/amd64/kubectl"
+            curl -fsSLo ./kubectl.sha256 "https://dl.k8s.io/release/v1.31.2/bin/linux/amd64/kubectl.sha256"
+            echo "$(cat ./kubectl.sha256)  ./kubectl" | sha256sum -c -
+            rm -f ./kubectl.sha256
             chmod +x ./kubectl
             sudo mv ./kubectl /usr/local/bin/kubectl
           fi

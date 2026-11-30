@@ -13,6 +13,10 @@ permissions:
   contents: read
   id-token: write
 
+concurrency:
+  group: deploy-microservices-gcp
+  cancel-in-progress: false
+
 env:
   CLUSTER_NAME: aiops-gke
   CLUSTER_LOCATION: us-central1-a
