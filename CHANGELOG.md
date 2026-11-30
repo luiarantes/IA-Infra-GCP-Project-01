@@ -7,6 +7,9 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+### Fixed
+- **finops & ci/cd**: Exclusão preventiva de todos os `PersistentVolumeClaim` (`kubectl delete pvc --all -A`) antes do `terraform destroy` no `terraform-destroy.yml` para evitar que discos `pd-balanced` (`pvc-*`) permaneçam órfãos no Compute Engine após o teardown do cluster GKE; adição de `roles/compute.storageAdmin` à Service Account do GitHub Actions em `infra/bootstrap/main.tf` e detecção explícita de falhas/discos remanescentes no `diagnostics.yml` (`verify_destroyed`).
+
 ## [1.0.1] - 2026-11-30
 
 ### Security
