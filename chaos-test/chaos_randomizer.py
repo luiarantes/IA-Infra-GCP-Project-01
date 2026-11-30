@@ -14,12 +14,13 @@ import subprocess
 import sys
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 EXPERIMENTS_DIR = os.path.join(BASE_DIR, "experiments")
 GROUND_TRUTH_DIR = os.path.join(BASE_DIR, ".ground-truth")
 
-SCENARIOS = {
+SCENARIOS: dict[str, dict[str, Any]] = {
     "latency-downstream": {
         "fault_category": "latency",
         "target_component": "service-downstream",
@@ -76,14 +77,14 @@ SCENARIOS = {
         "fault_category": "restart_count",
         "target_component": "gateway",
         "manifest": "pod-kill.yaml",
-        "parameters": {"action": "pod-kill", "target": "gateway"},
+        "parameters": {"action": "container-kill", "target": "gateway", "container": "gateway"},
         "expected_symptoms": [
-            "Terminação imediata do pod ativo do gateway",
-            "Incremento na métrica restart_count",
-            "Recriação automática do pod pelo controller do Deployment"
+            "Terminação abrupta do container principal do gateway dentro do pod",
+            "Incremento real na métrica restart_count do pod existente",
+            "Reinício automático do container pelo Kubelet"
         ],
-        "ground_truth_rca": "Terminação abrupta de pod (PodChaos) avaliando autocura do Deployment no Kubernetes.",
-        "expected_remediation": "Validação de réplicas mínimas, probes de inicialização e resiliência a quedas de instâncias."
+        "ground_truth_rca": "Terminação abrupta do container do gateway (PodChaos container-kill) elevando restart_count.",
+        "expected_remediation": "Validação de réplicas mínimas, probes de inicialização e resiliência a quedas de container."
     }
 }
 
@@ -132,6 +133,12 @@ def apply_scenario(scenario_name: str, duration: str = "5m"):
     with open(gt_file, "w", encoding="utf-8") as f:
         json.dump(ground_truth, f, indent=2, ensure_ascii=False)
 
+    # Remove experimentos anteriores para evitar sobreposicao silenciosa de falhas
+    for existing in SCENARIOS.values():
+        existing_manifest = os.path.join(EXPERIMENTS_DIR, str(existing["manifest"]))
+        if os.path.exists(existing_manifest):
+            run_cmd(["kubectl", "delete", "-f", existing_manifest, "--ignore-not-found"])
+
     # Aplica manifesto no cluster respeitando --duration sem alterar o arquivo no Git
     with open(manifest_path, encoding="utf-8") as mf:
         manifest_yaml = mf.read()
@@ -149,10 +156,10 @@ def apply_scenario(scenario_name: str, duration: str = "5m"):
     )
     code, err = res.returncode, res.stderr.strip()
     if code != 0:
-        print(f"⚠️ Aviso ao aplicar manifesto ({meta['manifest']}): {err}")
+        print(f"❌ Erro ao aplicar manifesto ({meta['manifest']}): {err}")
         print("Certifique-se de que os CRDs do Chaos Mesh estão instalados no cluster.")
-    else:
-        print(f"🌪️ [Chaos Mesh]: Experimento '{chosen_key}' aplicado com sucesso no cluster (duração: {duration})!")
+        sys.exit(1)
+    print(f"🌪️ [Chaos Mesh]: Experimento '{chosen_key}' aplicado com sucesso no cluster (duração: {duration})!")
 
     print(f"📁 Gabarito (Ground Truth) registrado com segurança em: {gt_file}")
     print(f"   - ID: {exp_id}")

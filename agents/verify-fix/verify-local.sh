@@ -10,6 +10,18 @@ echo "========================================================="
 
 ISSUE_NUM="${1:-${ISSUE:-}}"
 
+if [ -z "$ISSUE_NUM" ]; then
+    if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+        ISSUE_NUM=$(gh issue list --label "agent-finding" --state open --limit 1 --json number --jq '.[0].number // ""' 2>/dev/null || echo "")
+    fi
+    if [ -z "$ISSUE_NUM" ]; then
+        LATEST_LOCAL=$(find "${WORKSPACE_DIR}/agents/findings" -maxdepth 1 -name 'issue-*.md' 2>/dev/null | sort -t- -k2 -n | tail -n 1 || true)
+        if [ -n "$LATEST_LOCAL" ]; then
+            ISSUE_NUM=$(basename "$LATEST_LOCAL" | grep -oE '[0-9]+')
+        fi
+    fi
+fi
+
 # Identifica a branch de fix ativa ou mais recente
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 if [[ "$CURRENT_BRANCH" == agent-fix/* ]]; then
@@ -47,11 +59,10 @@ if [ -z "$UNHEALTHY_PODS" ]; then
     
     if [ -n "$ISSUE_NUM" ]; then
         if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-            gh issue comment "$ISSUE_NUM" --body "$MSG" || true
-            gh issue close "$ISSUE_NUM" || true
-            echo "Issue #$ISSUE_NUM fechada com sucesso no GitHub."
+            # Human-in-the-Loop: registra validação sem fechar a Issue nem mergear PR automaticamente.
+            gh issue comment "$ISSUE_NUM" --body "${MSG} (Validação local concluída; aguardando revisão e encerramento humano.)" || true
+            echo "Comentário de validação registrado na Issue #$ISSUE_NUM (aguardando revisão humana)."
 
-            # Human-in-the-Loop inviolável: nunca realizar auto-merge sem revisão humana.
             PR_NUM=$(gh pr list --head "$FIX_BRANCH" --json number --jq '.[0].number' 2>/dev/null || echo "")
             if [ -n "$PR_NUM" ]; then
                 echo "🛡️ Human-in-the-Loop: validação local concluída para o PR #${PR_NUM}. Aguardando aprovação e merge manual."

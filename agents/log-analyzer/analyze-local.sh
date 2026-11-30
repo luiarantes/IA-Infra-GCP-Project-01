@@ -37,7 +37,7 @@ if [ -n "$ANOMALOUS_PODS" ]; then
     SIGNALS="${SIGNALS}pod_failure "
 fi
 
-# 3. Checagem de Métricas de 5xx via Prometheus API do OpenObserve
+# 3. Checagem de Métricas de 5xx e Latência via Prometheus API do OpenObserve (App + Beyla eBPF)
 OO_URL="${AIOPS_PROMETHEUS_URL:-http://localhost:5080/api/default/prometheus}"
 OO_USER="${AIOPS_OO_USER:-$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_email}' 2>/dev/null | base64 -d || echo "admin@example.com")}"
 OO_PASS="${AIOPS_OO_PASS:-$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' 2>/dev/null | base64 -d || true)}"
@@ -45,22 +45,55 @@ export AIOPS_OO_USER="${OO_USER}"
 export AIOPS_OO_PASS="${OO_PASS}"
 
 FIVEXX_RATE="0"
+LATENCY_P95="0"
 if [ -n "${OO_PASS}" ]; then
-    FIVEXX_RATE=$(curl -s -u "${OO_USER}:${OO_PASS}" -G "${OO_URL}/api/v1/query" \
+    FIVEXX_APP=$(curl -s -u "${OO_USER}:${OO_PASS}" -G "${OO_URL}/api/v1/query" \
         --data-urlencode 'query=sum(rate(http_requests_total{status=~"5.."}[5m]))' 2>/dev/null \
+        | jq -r '.data.result[0].value[1] // "0"' 2>/dev/null || echo "0")
+    FIVEXX_EBPF=$(curl -s -u "${OO_USER}:${OO_PASS}" -G "${OO_URL}/api/v1/query" \
+        --data-urlencode 'query=sum(rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))' 2>/dev/null \
+        | jq -r '.data.result[0].value[1] // "0"' 2>/dev/null || echo "0")
+    FIVEXX_RATE=$(awk -v a="${FIVEXX_APP:-0}" -v b="${FIVEXX_EBPF:-0}" 'BEGIN { print (a + 0 > b + 0) ? a : b }')
+    LATENCY_P95=$(curl -s -u "${OO_USER}:${OO_PASS}" -G "${OO_URL}/api/v1/query" \
+        --data-urlencode 'query=histogram_quantile(0.95, sum(rate(http_server_request_duration_seconds_bucket[5m])) by (le))' 2>/dev/null \
         | jq -r '.data.result[0].value[1] // "0"' 2>/dev/null || echo "0")
 fi
 
-echo "📊 Taxa de erros HTTP 5xx (PromQL): ${FIVEXX_RATE}"
+echo "📊 Taxa de erros HTTP 5xx (PromQL App+Beyla): ${FIVEXX_RATE}"
 if awk -v val="${FIVEXX_RATE:-0}" 'BEGIN { exit !(val + 0 > 0) }'; then
     FOUND=true
     SIGNALS="${SIGNALS}http_5xx "
 fi
 
-# 4. Checagem de Logs de Erro/Panic recentes no Loki
+echo "📊 Latência p95 HTTP (Beyla eBPF, s): ${LATENCY_P95}"
+if awk -v val="${LATENCY_P95:-0}" 'BEGIN { exit !(val + 0 > 1.0) }'; then
+    FOUND=true
+    SIGNALS="${SIGNALS}latency "
+fi
+
+# 4. Checagem de Logs de Erro/Panic recentes no Loki (com port-forward temporário se porta 3100 não estiver exposta)
 LOKI_URL="${AIOPS_LOKI_URL:-http://localhost:3100}"
+PF_LOKI=""
+cleanup_pf() {
+    if [ -n "${PF_LOKI}" ]; then
+        kill "${PF_LOKI}" 2>/dev/null || true
+    fi
+}
+trap cleanup_pf EXIT
+
+if ! curl -sf "${LOKI_URL}/ready" >/dev/null 2>&1; then
+    kubectl port-forward svc/loki 3100:3100 -n observability >/tmp/pf-loki-local.log 2>&1 &
+    PF_LOKI=$!
+    for _ in $(seq 1 10); do
+        if curl -sf "${LOKI_URL}/ready" >/dev/null 2>&1; then
+            break
+        fi
+        sleep 1
+    done
+fi
+
 LOKI_ERRORS=$(curl -s -G "${LOKI_URL}/loki/api/v1/query_range" \
-    --data-urlencode 'query={namespace="apps"} |~ "(?i)(error|panic)"' \
+    --data-urlencode 'query={service_name=~".+"} |~ "(?i)(error|panic|exception|status=5[0-9]{2})"' \
     --data-urlencode 'limit=10' 2>/dev/null \
     | jq '.data.result | length' 2>/dev/null || echo "0")
 

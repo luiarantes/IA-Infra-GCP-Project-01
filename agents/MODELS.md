@@ -79,8 +79,8 @@ O motor de execução dos agentes (`agents/engine/agent_runner.py`) consome as s
 
 | Variável | Valores Suportados | Padrão | Descrição |
 | :--- | :--- | :--- | :--- |
-| `AIOPS_AI_PROVIDER` | `ollama`, `openai`, `gemini`, `claude` | `ollama` | Backend de inferência utilizado |
-| `AIOPS_OLLAMA_HOST` | URL HTTP | `http://localhost:11434` | Endpoint do servidor Ollama local |
+| `AIOPS_AI_PROVIDER` | `ollama` | `ollama` | Backend de inferência nativo suportado pelo `agent_runner.py` |
+| `AIOPS_OLLAMA_HOST` | URL HTTP | `http://localhost:11434` | Endpoint do servidor Ollama local ou in-cluster |
 | `AIOPS_OLLAMA_MODEL` | Nome do modelo registrado | `qwen2.5-coder:7b` | Modelo carregado para o raciocínio |
 | `AIOPS_LOCAL_TRACKER` | `github`, `file` | `github` | Destino das issues (`gh` ou arquivo local) |
 | `AIOPS_ENV` | `gcp`, `local` | `gcp` | Contexto de execução (GCP ou Kind local) |

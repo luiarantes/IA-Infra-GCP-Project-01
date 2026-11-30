@@ -6,8 +6,7 @@ aprovação humana obrigatória antes de qualquer mudança).
 
 ## Contexto
 
-O projeto GCP é `ia-infra-gcp-project-01`, o cluster é `aiops-gke`, zona
-`us-central1-a`. Um pre-check (sem IA) identificou sinal de problema em uma
+O cluster é `aiops-gke` (zona `us-central1-a` no GCP, ou `aiops-local` no Kind). Um pre-check (sem IA) identificou sinal de problema em uma
 ou mais destas categorias, cada uma monitorada por uma política de alerta
 própria:
 
@@ -38,25 +37,14 @@ precisa checar tudo se só uma categoria foi sinalizada.
    genuinamente baixo demais para a carga, ou se há algo anômalo gerando
    a carga (ex: um loop, muitas requisições).
 
-4. **Se o sinal foi `http_5xx` ou `latency`**: você pode consultar as
-   métricas brutas do app diretamente via o proxy da API do Kubernetes,
-   sem precisar de nenhuma ferramenta nova. Primeiro descubra a porta
-   que o container expõe:
-   ```
-   kubectl get pod <nome-do-pod> -n apps -o jsonpath='{.spec.containers[0].ports[0].containerPort}'
-   ```
-   Depois:
-   ```
-   kubectl get --raw "/api/v1/namespaces/apps/pods/<nome-do-pod>:<porta>/proxy/metrics"
-   ```
-   Isso devolve o `/metrics` do app em formato Prometheus — procure por
-   `http_requests_total` (labels de status) e
-   `http_request_duration_seconds_bucket` (latência). Também vale
-   `kubectl logs <nome> -n apps` para ver se as requisições com erro aparecem
-   registradas.
+4. **Se o sinal foi `http_5xx` ou `latency`**: use a ferramenta dedicada
+   `scrape_pod_metrics(pod_name="<nome-do-pod>", port=8000, namespace="apps")`
+   para coletar o `/metrics` do pod via proxy do Kubelet (NÃO use `kubectl get --raw`
+   em `kubectl_inspect`, pois essa flag é bloqueada por segurança). Complemente com
+   `query_prometheus` (PromQL em OpenObserve/Beyla) e `kubectl_inspect` com `logs <nome> -n apps`.
 
-5. Se precisar de mais contexto histórico de logs, use `gcloud logging
-   read` com um filtro apropriado (`resource.type="k8s_container"`).
+5. Se precisar de mais contexto histórico de logs, use `query_loki_logs` com LogQL
+   (ex: `{service_name="<nome-do-app>"} |~ "(?i)(error|panic|exception)"`).
 
 6. Formule uma hipótese de causa raiz com base no que encontrar. Se a
    evidência for insuficiente, diga isso explicitamente — não invente uma

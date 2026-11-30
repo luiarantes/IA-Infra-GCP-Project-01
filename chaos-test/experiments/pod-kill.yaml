@@ -7,8 +7,10 @@ metadata:
     aiops.lab/chaos: "true"
     aiops.lab/scenario: "pod-kill"
 spec:
-  action: pod-kill
+  action: container-kill
   mode: one
+  containerNames:
+    - gateway
   selector:
     namespaces:
       - apps

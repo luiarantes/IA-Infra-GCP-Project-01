@@ -6,15 +6,17 @@ aprovação humana obrigatória.
 
 ## Contexto
 
-A issue #${ISSUE_NUMBER} foi aberta por um agente de observabilidade
-(log-analyzer) descrevendo um incidente detectado no cluster GKE de teste
-(`aiops-gke`, projeto `ia-infra-gcp-project-01`).
+A issue informada no contexto foi aberta por um agente de observabilidade
+(log-analyzer) descrevendo um incidente detectado no cluster Kubernetes
+(`aiops-gke` ou `aiops-local`).
 
 ## Sua tarefa
 
-1. Leia a issue usando `view_issue` (ou `gh issue view ${ISSUE_NUMBER}`).
-2. Entenda a causa raiz descrita nela e inspecione o manifesto correspondente com `read_file`.
-3. Decida se existe uma mudança de código razoável a propor:
+1. Leia a issue usando `view_issue` (com o número da issue fornecido no contexto).
+2. Entenda a causa raiz descrita nela e verifique se o componente pertence a este repositório (`gateway`, `service-api`, `service-worker`, `service-downstream` ou `observability/`).
+   - **Atenção multi-repositório**: `buscacep-api` e `buscacep-worker` pertencem ao repositório separado `IA-App-GCP-Project-01`. Nunca tente criar manifestos do BuscaCEP dentro deste repositório de Infra; nesses casos, chame `comment_issue` encaminhando o diagnóstico para o repositório da aplicação.
+   - **Arquivos protegidos**: Nunca modifique `apps/sample-app/` nem `observability/podmonitoring.yaml`.
+3. Inspecione o manifesto existente correspondente com `read_file` e decida se existe uma mudança de código razoável a propor:
    - Exemplos de mudanças válidas: ajustar `readinessProbe`/`livenessProbe`
      ou `resources.requests`/`limits` no `deployment.yaml` do app
      relevante (dentro de `apps/<nome-do-app>/`), ajustar o

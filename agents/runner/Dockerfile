@@ -35,6 +35,10 @@ RUN npm install -g @anthropic-ai/claude-code
 WORKDIR /workspace
 
 COPY run-agent-local.sh /usr/local/bin/run-agent-local.sh
-RUN chmod +x /usr/local/bin/run-agent-local.sh
+RUN chmod 755 /usr/local/bin/run-agent-local.sh \
+    && useradd --uid 10001 --create-home --shell /bin/bash agent \
+    && chown -R 10001:10001 /workspace
+
+USER 10001
 
 ENTRYPOINT ["/usr/local/bin/run-agent-local.sh"]

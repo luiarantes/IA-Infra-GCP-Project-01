@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -131,7 +132,7 @@ class ToolRegistry:
 
     @staticmethod
     def kubectl_inspect(command: str) -> str:
-        """Executa comandos de leitura do Kubernetes (get, describe, logs, top) sem acesso a secrets."""
+        """Executa comandos de leitura do Kubernetes (get, describe, logs, top) sem acesso a secrets nem flags perigosas."""
         allowed_verbs = {"get", "describe", "logs", "top", "cluster-info"}
         try:
             parts = shlex.split(command.strip())
@@ -141,11 +142,36 @@ class ToolRegistry:
         if not parts or parts[0] not in allowed_verbs:
             return f"Erro: Apenas comandos de leitura {sorted(allowed_verbs)} são permitidos via kubectl_inspect."
 
-        blocked_tokens = {"secret", "secrets", "secret/", "secrets/", "--raw"}
+        blocked_flags = {
+            "--raw",
+            "--server",
+            "-s",
+            "--kubeconfig",
+            "--token",
+            "--token-file",
+            "--client-key",
+            "--client-certificate",
+            "--certificate-authority",
+            "--context",
+            "--cluster",
+            "--user",
+            "-f",
+            "--filename",
+            "-k",
+            "--kustomize",
+        }
+        blocked_resources = {"secret", "secrets", "sec"}
+
         for token in parts[1:]:
             lower_tok = token.lower()
-            if lower_tok in blocked_tokens or lower_tok.startswith("secret/") or lower_tok.startswith("secrets/") or lower_tok.startswith("--raw="):
-                return "Erro: Acesso a Secrets ou endpoint --raw não é permitido via kubectl_inspect."
+            flag_name = lower_tok.split("=", 1)[0]
+            if flag_name in blocked_flags:
+                return f"Erro: Flag '{flag_name}' não é permitida via kubectl_inspect."
+            if not lower_tok.startswith("-"):
+                for item in lower_tok.split(","):
+                    res_type = item.split("/", 1)[0].split(".", 1)[0]
+                    if res_type in blocked_resources:
+                        return "Erro: Acesso a Secrets não é permitido via kubectl_inspect."
 
         try:
             full_cmd = ["kubectl", *parts]
@@ -197,8 +223,11 @@ class ToolRegistry:
         """Coleta o /metrics diretamente do pod via Kubelet Raw Proxy (zero dependência de backend)."""
         if not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", pod_name) or not re.fullmatch(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?", namespace):
             return "Erro: Nome de pod ou namespace inválido."
-        raw_path = f"/api/v1/namespaces/{namespace}/pods/{pod_name}:{int(port)}/proxy/metrics"
         try:
+            port_int = int(port)
+            if not (1 <= port_int <= 65535):
+                return "Erro: Porta inválida (deve estar entre 1 e 65535)."
+            raw_path = f"/api/v1/namespaces/{namespace}/pods/{pod_name}:{port_int}/proxy/metrics"
             cmd = ["kubectl", "get", "--raw", raw_path]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
             if result.returncode != 0:
@@ -234,10 +263,24 @@ class ToolRegistry:
 
     @staticmethod
     def read_file(file_path: str) -> str:
-        """Lê o conteúdo de um arquivo dentro do workspace do repositório."""
+        """Lê o conteúdo de um arquivo não-sensível dentro do workspace do repositório."""
         abs_path = _resolve_workspace_path(file_path)
         if not abs_path:
             return "Erro: Caminho fora do workspace permitido."
+        rel_path = os.path.relpath(abs_path, WORKSPACE_DIR).replace("\\", "/")
+        rel_parts = rel_path.split("/")
+        base_name = rel_parts[-1]
+        if (
+            ".git" in rel_parts
+            or "notas-privadas" in rel_parts
+            or base_name == ".env"
+            or base_name.startswith(".env.")
+            or ".tfstate" in base_name
+            or base_name.endswith(".tfvars")
+            or base_name.endswith("-key.json")
+            or base_name.endswith("-credentials.json")
+        ):
+            return "Erro: Leitura de arquivos sensíveis ou internos não é permitida."
         if not os.path.isfile(abs_path):
             return f"Erro: Arquivo {file_path} não encontrado."
         try:
@@ -248,18 +291,26 @@ class ToolRegistry:
 
     @staticmethod
     def apply_patch(file_path: str, new_content: str) -> str:
-        """Grava o novo conteúdo em um arquivo do repositório (permitido apenas em apps/ e observability/)."""
-        norm_path = os.path.normpath(file_path)
-        if not (norm_path.startswith("apps/") or norm_path.startswith("observability/")):
-            return "Erro: Alterações permitidas estritamente em apps/ ou observability/."
-        abs_path = _resolve_workspace_path(norm_path)
+        """Atualiza manifestos declarativos existentes em apps/ ou observability/ (respeitando arquivos protegidos)."""
+        abs_path = _resolve_workspace_path(file_path)
         if not abs_path:
             return "Erro: Caminho fora do workspace permitido."
+        rel_path = os.path.relpath(abs_path, WORKSPACE_DIR).replace("\\", "/")
+        if not (rel_path.startswith("apps/") or rel_path.startswith("observability/")):
+            return "Erro: Alterações permitidas estritamente em apps/ ou observability/."
+        if rel_path.startswith("apps/sample-app/") or rel_path == "observability/podmonitoring.yaml":
+            return "Erro: Arquivo protegido pela política de integridade do repositório."
+        if not rel_path.endswith((".yaml", ".yml", ".json")):
+            return "Erro: Apenas manifestos declarativos (.yaml, .yml, .json) podem ser alterados automaticamente."
+        if not os.path.isfile(abs_path):
+            return (
+                f"Erro: Arquivo '{rel_path}' não existe neste repositório. "
+                "Não crie arquivos novos (se o serviço pertencer a outro repo como BuscaCEP, use 'comment_issue')."
+            )
         try:
-            os.makedirs(os.path.dirname(abs_path), exist_ok=True)
             with open(abs_path, "w", encoding="utf-8") as handle:
                 handle.write(new_content)
-            return f"Sucesso: Arquivo {file_path} atualizado com sucesso."
+            return f"Sucesso: Arquivo {rel_path} atualizado com sucesso."
         except Exception as exc:
             return f"Erro ao gravar arquivo: {exc}"
 
@@ -293,7 +344,11 @@ class ToolRegistry:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, cwd=WORKSPACE_DIR)
             if res.returncode != 0:
                 return ToolRegistry.create_issue_local_fallback(title, body, norm_labels, res.stderr)
-            return f"GitHub Issue criada com sucesso: {res.stdout.strip()}"
+            created_url = res.stdout.strip()
+            num_match = re.search(r"/issues/(\d+)$", created_url)
+            if num_match:
+                print(f"AIOPS_CREATED_ISSUE={num_match.group(1)}")
+            return f"GitHub Issue criada com sucesso: {created_url}"
         except Exception as exc:
             return ToolRegistry.create_issue_local_fallback(title, body, norm_labels, str(exc))
 
@@ -418,7 +473,10 @@ class ToolRegistry:
 
     @staticmethod
     def create_git_pr(branch_name: str, commit_msg: str, pr_title: str, pr_body: str, labels: Any) -> str:
-        """Cria uma branch git, commita o arquivo corrigido e abre PR com score de risco (sem [skip ci])."""
+        """Cria uma branch git agent-fix/*, commita o arquivo corrigido e abre PR com score de risco (sem [skip ci])."""
+        if not re.fullmatch(r"agent-fix/[a-zA-Z0-9._-]+", branch_name.strip()):
+            return "Erro: branch_name inválido. Deve seguir estritamente o padrão 'agent-fix/<identificador>'."
+        branch_name = branch_name.strip()
         norm_labels = ToolRegistry._normalize_labels(labels, "agent-fix")
         try:
             status = subprocess.run(
@@ -477,19 +535,31 @@ class ToolRegistry:
                 text=True,
             )
             if push_res.returncode != 0:
-                return f"Branch {branch_name} commitada localmente. Push remoto indisponível: {push_res.stderr.strip()}"
+                return f"Erro: Push remoto indisponível para '{branch_name}': {push_res.stderr.strip()}"
 
             for label in norm_labels:
                 subprocess.run(["gh", "label", "create", label, "--force"], cwd=WORKSPACE_DIR, capture_output=True)
 
-            pr_cmd = ["gh", "pr", "create", "--title", pr_title, "--body", full_pr_body]
+            pr_cmd = [
+                "gh",
+                "pr",
+                "create",
+                "--base",
+                "main",
+                "--head",
+                branch_name,
+                "--title",
+                pr_title,
+                "--body",
+                full_pr_body,
+            ]
             for label in norm_labels:
                 pr_cmd.extend(["--label", label])
             pr_res = subprocess.run(pr_cmd, cwd=WORKSPACE_DIR, capture_output=True, text=True)
             if pr_res.returncode != 0:
                 if "already exists" in pr_res.stderr.lower():
                     return f"Branch atualizada e commit enviado para o PR existente ({branch_name}). Score de risco: {score} ({risk_label})."
-                return f"Branch enviada. PR via gh retornou: {pr_res.stderr.strip()}"
+                return f"Erro: Falha ao criar Pull Request via gh para '{branch_name}': {pr_res.stderr.strip()}"
             return f"Pull Request criado com sucesso: {pr_res.stdout.strip()} [Score de risco: {score} ({risk_label})]"
         except Exception as exc:
             return f"Falha na automação Git/PR: {exc}"
@@ -776,7 +846,10 @@ def call_ollama(messages: list[dict[str, Any]]) -> dict[str, Any]:
         with urllib.request.urlopen(req, timeout=OLLAMA_TIMEOUT) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"Falha na API do Ollama ({resp.status}): {resp.read().decode('utf-8')}")
-            return json.loads(resp.read().decode("utf-8"))
+            parsed = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(parsed, dict):
+                raise RuntimeError("Resposta inesperada da API do Ollama (esperado objeto JSON).")
+            return parsed
     except urllib.error.URLError as exc:
         raise RuntimeError(
             f"Não foi possível conectar ao Ollama em {OLLAMA_HOST}. "
@@ -785,7 +858,7 @@ def call_ollama(messages: list[dict[str, Any]]) -> dict[str, Any]:
         ) from exc
 
 
-def run_agent_loop(role: str, system_prompt: str, user_instruction: str, max_turns: int = 10) -> str:
+def run_agent_loop(role: str, system_prompt: str, user_instruction: str, max_turns: int = 10) -> tuple[bool, str]:
     """Executa o loop ReAct do agente interagindo com o modelo local no Ollama."""
     role_tool_names = {
         "log-analyzer": ["kubectl_inspect", "query_prometheus", "scrape_pod_metrics", "query_loki_logs", "create_issue"],
@@ -819,14 +892,14 @@ Importante: execute primeiro as ferramentas de inspeção necessárias para diag
     for turn in range(1, max_turns + 1):
         print(f"\n--- [Turno {turn}/{max_turns}] Consultando Modelo ---")
         response = call_ollama(messages)
-        content = response["choices"][0]["message"]["content"]
+        content = str(response["choices"][0]["message"]["content"])
         messages.append({"role": "assistant", "content": content})
         print(f"Resposta do Modelo:\n{content}\n")
 
         tool_call = _extract_tool_call(content)
         if not tool_call:
             print("✅ Agente finalizou a execução.")
-            return content
+            return True, content
 
         tool_name = str(tool_call.get("tool", ""))
         tool_args = tool_call.get("arguments", {})
@@ -843,16 +916,16 @@ Importante: execute primeiro as ferramentas de inspeção necessárias para diag
         # Ações terminais: encerram o ciclo apenas se concluídas com sucesso real
         if tool_name == "create_issue" and "Issue" in obs and "Falha" not in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
-            return obs
+            return True, obs
         if tool_name == "create_git_pr" and ("Pull Request criado" in obs or "Branch" in obs) and "Falha" not in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
-            return obs
+            return True, obs
         if tool_name == "comment_issue" and "Comentário registrado" in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
-            return obs
+            return True, obs
         if tool_name == "publish_scorecard" and "Scorecard" in obs and "Falha" not in obs and "Erro" not in obs:
             print(f"🎯 Ação terminal '{tool_name}' concluída com sucesso! Encerrando ciclo do agente.")
-            return obs
+            return True, obs
 
         # Prevenção de loops e orientação de progresso para modelos menores
         tool_call_sig = f"{tool_name}:{json.dumps(tool_args, sort_keys=True)}"
@@ -879,7 +952,8 @@ Importante: execute primeiro as ferramentas de inspeção necessárias para diag
 
         messages.append({"role": "user", "content": f"Observation from {tool_name}:\n{obs}"})
 
-    return "Atingido limite de turnos de execução."
+    print("❌ Limite de turnos atingido sem concluir a ação terminal.", file=sys.stderr)
+    return False, "Atingido limite de turnos de execução."
 
 
 def main() -> None:
@@ -942,7 +1016,9 @@ def main() -> None:
     else:
         user_instruction = f"Inicie a execução da sua tarefa de forma autônoma.\nContexto informado: {enriched_context}"
 
-    run_agent_loop(args.role, system_prompt, user_instruction)
+    ok, _ = run_agent_loop(args.role, system_prompt, user_instruction)
+    if not ok:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
