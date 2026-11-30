@@ -33,19 +33,21 @@ jobs:
           workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
 
-      - name: Puxar mensagens do topico de orcamento
+      - name: Puxar mensagens do topico de orcamento (sem auto-ack prematuro)
         id: pull
         run: |
+          set -euo pipefail
           # A subscription so existe com o ambiente de pe (modulo budget).
           # Depois de um terraform-destroy ela some, e o pull retorna
           # NOT_FOUND - nesse caso nao ha gasto a vigiar, entao o job
           # termina ok em vez de falhar a cada 30min ate o proximo apply.
           if ! gcloud pubsub subscriptions pull budget-alerts-failsafe-pull \
-            --auto-ack --limit=20 --format=json \
+            --limit=20 --format=json \
             --project="${GCP_PROJECT}" > /tmp/pubsub_messages.json 2> /tmp/pubsub_error.log; then
             if grep -q "NOT_FOUND" /tmp/pubsub_error.log; then
               echo "Subscription de orcamento nao encontrada: ambiente destruido, nada a vigiar."
               echo "ratio=0" >> "$GITHUB_OUTPUT"
+              echo "ack_ids=" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             # Qualquer outro erro (permissao, rede) continua derrubando o
@@ -54,28 +56,46 @@ jobs:
             exit 1
           fi
 
+          # Protege divisao contra budgetAmount == 0 (em jq, 0 e truthy no operador //)
           RATIO=$(jq -r '
             [.[]?.message.data // empty]
             | map(@base64d | fromjson)
-            | map(((.costAmount // 0) / (.budgetAmount // 1)))
+            | map(if (.budgetAmount // 0) > 0 then ((.costAmount // 0) / .budgetAmount) else 0 end)
             | max // 0
           ' /tmp/pubsub_messages.json)
 
+          ACK_IDS=$(jq -r '[.[]?.ackId // empty] | join(" ")' /tmp/pubsub_messages.json)
+
           echo "Maior razao custo/orcamento encontrada nas mensagens: $RATIO"
           echo "ratio=${RATIO}" >> "$GITHUB_OUTPUT"
+          echo "ack_ids=${ACK_IDS}" >> "$GITHUB_OUTPUT"
 
       - name: Disparar destroy automatico (orcamento atingido)
         if: fromJSON(steps.pull.outputs.ratio) >= 1
         env:
           GH_TOKEN: ${{ github.token }}
-          # gh precisa disso porque este job nao faz checkout do
-          # repositorio (nao ha necessidade, so consulta orcamento) -
-          # sem um .git local, o gh nao tem como inferir o repo alvo
           GH_REPO: ${{ github.repository }}
+          RATIO: ${{ steps.pull.outputs.ratio }}
         run: |
+          set -euo pipefail
+          # Dispara o destroy PRIMEIRO (prioridade absoluta FinOps); a criacao da
+          # issue e best-effort para nunca bloquear a interrupcao de custos.
+          gh workflow run terraform-destroy.yml -f confirm=destroy
           gh label create cost-failsafe --color B60205 --description "Acionado pelo failsafe de custo" 2>/dev/null || true
           gh issue create \
             --title "FAILSAFE: orcamento atingido, destroy automatico disparado" \
-            --body "O gasto atingiu ${{ steps.pull.outputs.ratio }}x a proporção custo/orçamento configurada. O workflow terraform-destroy.yml foi disparado automaticamente para evitar gasto adicional." \
-            --label cost-failsafe
-          gh workflow run terraform-destroy.yml -f confirm=destroy
+            --body "O gasto atingiu ${RATIO}x a proporção custo/orçamento configurada. O workflow terraform-destroy.yml foi disparado automaticamente para evitar gasto adicional." \
+            --label cost-failsafe || true
+
+      - name: Confirmar (ack) mensagens processadas com sucesso
+        if: steps.pull.outputs.ack_ids != ''
+        env:
+          ACK_IDS: ${{ steps.pull.outputs.ack_ids }}
+        run: |
+          set -euo pipefail
+          read -r -a ACK_ARRAY <<< "${ACK_IDS}"
+          if [ "${#ACK_ARRAY[@]}" -gt 0 ]; then
+            gcloud pubsub subscriptions ack budget-alerts-failsafe-pull \
+              --ack-ids="$(IFS=,; echo "${ACK_ARRAY[*]}")" \
+              --project="${GCP_PROJECT}"
+          fi

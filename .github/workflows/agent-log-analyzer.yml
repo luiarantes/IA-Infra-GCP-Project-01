@@ -42,6 +42,10 @@ env:
   CLUSTER_LOCATION: us-central1-a
   GCP_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
 
+concurrency:
+  group: agent-log-analyzer
+  cancel-in-progress: false
+
 jobs:
   check-and-analyze:
     runs-on: ubuntu-latest
@@ -138,6 +142,19 @@ jobs:
           echo "latencia p95 (segundos): $LATENCY_P95"
           if is_gt "$LATENCY_P95" 1; then FOUND=true; SIGNALS="${SIGNALS}latency "; fi
 
+          # Metrica baseada em log (Cloud Logging -> Cloud Monitoring) para capturar erros 5xx/excecoes
+          # nos 4 microsservicos da Infra (que nao expoem /metrics via PodMonitoring no GMP).
+          MS_LOG_ERRORS=$(curl -s -G -H "Authorization: Bearer ${TOKEN}" \
+            --data-urlencode "filter=resource.type=\"k8s_container\" AND metric.type=\"logging.googleapis.com/user/microservices-error-count\"" \
+            --data-urlencode "interval.startTime=${START}" \
+            --data-urlencode "interval.endTime=${END}" \
+            --data-urlencode "aggregation.alignmentPeriod=900s" \
+            --data-urlencode "aggregation.perSeriesAligner=ALIGN_SUM" \
+            "https://monitoring.googleapis.com/v3/projects/${GCP_PROJECT}/timeSeries" \
+            | jq '[.timeSeries[]?.points[]?.value | (.int64Value // .doubleValue // "0") | tonumber] | add // 0')
+          echo "erros de log em microsservicos (janela 15m): $MS_LOG_ERRORS"
+          if is_gt "$MS_LOG_ERRORS" 0; then FOUND=true; SIGNALS="${SIGNALS}http_5xx "; fi
+
           # Sobrescrita manual / Modo Laboratório
           if [ "${FORCE_RUN}" = "true" ]; then
             echo "⚡ Modo Laboratório: Execução forçada solicitada pelo operador humano."
@@ -173,8 +190,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "🤖 [AIOps Privado]: Iniciando investigação com Modelo Local no GKE (Zero Data Export)..."
-
-          BEFORE_ISSUE=$(gh issue list --label "agent-finding" --state open --limit 1 --json number --jq '.[0].number // ""' || true)
 
           # Carrega credenciais dinâmicas do OpenObserve a partir do Kubernetes Secret
           AIOPS_OO_USER=$(kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_email}' 2>/dev/null | base64 -d || true)
@@ -222,15 +237,15 @@ jobs:
             ARGS+=(--force)
           fi
 
-          # Executa o Agent Runner Engine agnóstico de Self-Healing (sem eval)
-          python3 agents/engine/agent_runner.py "${ARGS[@]}"
+          # Executa o Agent Runner Engine agnóstico de Self-Healing (sem eval) e captura a issue criada
+          python3 agents/engine/agent_runner.py "${ARGS[@]}" | tee /tmp/agent-log-analyzer.out
 
           # Issues abertas com GITHUB_TOKEN nao disparam on:issues (anti-recursao do Actions).
-          # Encadeia explicitamente o PR Creator caso uma nova issue agent-finding tenha sido aberta.
-          AFTER_ISSUE=$(gh issue list --label "agent-finding" --state open --limit 1 --json number --jq '.[0].number // ""' || true)
-          if [ -n "${AFTER_ISSUE}" ] && [ "${AFTER_ISSUE}" != "${BEFORE_ISSUE}" ]; then
-            echo "🔗 Nova issue #${AFTER_ISSUE} detectada. Disparando agent-pr-creator.yml..."
-            gh workflow run agent-pr-creator.yml --ref main -f issue_number="${AFTER_ISSUE}" -f ai_engine="ollama-gpu" || true
+          # Extrai o numero exato da issue criada a partir do marcador emitido pelo agent_runner.py.
+          CREATED_ISSUE=$(grep -oE 'AIOPS_CREATED_ISSUE=[0-9]+' /tmp/agent-log-analyzer.out | tail -n 1 | cut -d= -f2 || true)
+          if [ -n "${CREATED_ISSUE}" ]; then
+            echo "🔗 Nova issue #${CREATED_ISSUE} criada. Disparando agent-pr-creator.yml..."
+            gh workflow run agent-pr-creator.yml --ref main -f issue_number="${CREATED_ISSUE}" -f ai_engine="ollama-gpu" || true
           fi
 
       # Motor Alternativo: Claude Code (SaaS externo / Anthropic API)

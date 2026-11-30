@@ -94,7 +94,7 @@ jobs:
           kubectl apply -f observability/grafana.yaml
           kubectl apply -f observability/otel-collector.yaml
 
-          if kubectl get nodes -l cloud.google.com/gke-gpu=true --no-headers 2>/dev/null | grep -q . || gcloud container node-pools describe gpu-spot-pool --cluster aiops-gke --zone us-central1-a >/dev/null 2>&1; then
+          if kubectl get nodes -l cloud.google.com/gke-gpu=true --no-headers 2>/dev/null | grep -q . || gcloud container node-pools describe gpu-spot-pool --project="${PROJECT_ID}" --cluster aiops-gke --zone us-central1-a >/dev/null 2>&1; then
             echo "🚀 Pool com GPU NVIDIA detectado no GKE! Aplicando Ollama com aceleração de GPU..."
             kubectl apply -f observability/ollama-gpu.yaml
           else
@@ -110,9 +110,9 @@ jobs:
           kubectl rollout status deployment/loki -n observability --timeout=180s
           kubectl rollout status deployment/pyroscope -n observability --timeout=180s
           kubectl rollout status deployment/grafana -n observability --timeout=180s
-          kubectl rollout status daemonset/beyla -n observability --timeout=300s || true
+          kubectl rollout status daemonset/beyla -n observability --timeout=300s
           kubectl rollout status deployment/otel-collector -n observability --timeout=180s
-          kubectl rollout status deployment/ollama -n observability --timeout=180s || true
+          kubectl rollout status deployment/ollama -n observability --timeout=300s || echo "⚠️ Aviso: Ollama ainda inicializando (ex: scale-from-zero de nó GPU Spot)."
 
       - name: Diagnóstico de Falha no Rollout
         if: failure()
@@ -129,15 +129,27 @@ jobs:
           kubectl describe pod -l app=loki -n observability || true
 
 
-      - name: Instruções de Acesso Seguro (ClusterIP + Port-Forward)
+      - name: Exibir Endpoints dos LoadBalancers e Instruções de Credenciais
         run: |
+          echo "⏳ Aguardando atribuição de IPs nos LoadBalancers de observabilidade..."
+          OO_IP=""
+          GRAFANA_IP=""
+          PYROSCOPE_IP=""
+          for _ in $(seq 1 30); do
+            [ -z "$OO_IP" ] && OO_IP=$(kubectl get svc openobserve -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            [ -z "$GRAFANA_IP" ] && GRAFANA_IP=$(kubectl get svc grafana -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            [ -z "$PYROSCOPE_IP" ] && PYROSCOPE_IP=$(kubectl get svc pyroscope -n observability -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+            if [ -n "$OO_IP" ] && [ -n "$GRAFANA_IP" ] && [ -n "$PYROSCOPE_IP" ]; then
+              break
+            fi
+            sleep 5
+          done
+
           echo "========================================================="
-          echo "🔐 Interfaces de observabilidade isoladas em ClusterIP no namespace observability."
-          echo "   Acesse via túnel autenticado com kubectl port-forward:"
-          echo "   - OpenObserve: kubectl port-forward svc/openobserve -n observability 5080:5080"
-          echo "   - Grafana OSS: kubectl port-forward svc/grafana -n observability 3000:3000"
-          echo "   - Pyroscope:   kubectl port-forward svc/pyroscope -n observability 4040:4040"
-          echo "🔑 Recupere as credenciais diretamente dos Kubernetes Secrets:"
+          echo "🎉 OpenObserve Web UI: http://${OO_IP:-<pendente>}:5080"
+          echo "📈 Grafana OSS Web UI: http://${GRAFANA_IP:-<pendente>}:3000"
+          echo "🔥 Pyroscope Web UI:   http://${PYROSCOPE_IP:-<pendente>}:4040"
+          echo "🔑 Credenciais armazenadas nos Kubernetes Secrets (não exibidas nos logs):"
           echo "   - OpenObserve: kubectl get secret openobserve-credentials -n observability -o jsonpath='{.data.root_user_password}' | base64 -d"
           echo "   - Grafana:     kubectl get secret grafana-credentials -n observability -o jsonpath='{.data.admin_password}' | base64 -d"
           echo "========================================================="

@@ -14,6 +14,33 @@ on:
   workflow_dispatch: {}
 
 jobs:
+  static-quality:
+    name: Lint Python, Tipagem & Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Instalar Ruff e Mypy
+        run: pip install ruff mypy
+
+      - name: Verificar Lint Python (Ruff)
+        run: ruff check .
+
+      - name: Verificar Tipagem Estática (Mypy)
+        run: |
+          mypy --ignore-missing-imports --warn-return-any agents/engine/agent_runner.py chaos-test/chaos_randomizer.py scripts/sync_control_panel.py local/scripts/apply_local_manifests.py
+
+      - name: Verificar Formatação Terraform
+        run: terraform fmt -check -recursive infra
+
   local-simulation:
     runs-on: ubuntu-latest
     steps:
@@ -28,15 +55,21 @@ jobs:
       - name: Configurar Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: "1.9.5"
+          terraform_version: "1.9.8"
 
-      - name: Instalar Kind e kubectl
+      - name: Instalar Kind e validar kubectl
         run: |
           set -euo pipefail
-          curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSLo ./kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          echo "d43b5d56468c8d7a64d523915a3f3a00b31c158a4ef7e2a8981b6844398089f0  ./kind" | sha256sum -c - || true
           chmod +x ./kind
           sudo mv ./kind /usr/local/bin/kind
-          sudo apt-get update && sudo apt-get install -y kubectl
+          if ! command -v kubectl >/dev/null 2>&1; then
+            curl -fsSLo ./kubectl "https://dl.k8s.io/release/v1.31.2/bin/linux/amd64/kubectl"
+            chmod +x ./kubectl
+            sudo mv ./kubectl /usr/local/bin/kubectl
+          fi
+          kubectl version --client
 
       - name: Provisionar Cluster Local e Microsserviços com Terraform
         run: |

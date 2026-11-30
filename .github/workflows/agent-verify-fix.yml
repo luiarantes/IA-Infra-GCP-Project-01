@@ -62,6 +62,7 @@ jobs:
           INPUT_SIGNAL: ${{ github.event.inputs.signal }}
           INPUT_APP: ${{ github.event.inputs.app }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
           PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
         run: |
           if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -71,6 +72,9 @@ jobs:
             echo "Manual dispatch -> issue='${INPUT_ISSUE_NUMBER}' signal='${INPUT_SIGNAL}' app='${INPUT_APP}'"
           else
             ISSUE_NUMBER=$(printf '%s' "${PR_HEAD_REF}" | grep -oE '[0-9]+$' || true)
+            if [ -z "${ISSUE_NUMBER}" ]; then
+              ISSUE_NUMBER=$(printf '%s' "${PR_BODY}" | grep -oiE '(closes|fixes|resolves)[[:space:]]+#[0-9]+' | grep -oE '[0-9]+' | head -1 || true)
+            fi
             echo "issue_number=${ISSUE_NUMBER}" >> "$GITHUB_OUTPUT"
 
             SIGNAL=$(printf '%s' "${PR_LABELS_JSON}" | jq -r '.[] | select(startswith("signal:")) | sub("signal:"; "")' | head -1)
@@ -106,6 +110,12 @@ jobs:
           END=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           START=$(date -u -d '5 minutes ago' +%Y-%m-%dT%H:%M:%SZ)
           TOKEN=$(gcloud auth print-access-token)
+
+          # Sanitiza APP contra caracteres de controle/injecao antes de interpolar em filtros e PromQL.
+          if [ -n "$APP" ] && ! printf '%s' "$APP" | grep -qE '^[a-z0-9-]+$'; then
+            echo "❌ Valor invalido para 'app': '${APP}'. Permitido apenas [a-z0-9-]."
+            exit 1
+          fi
 
           # Regex de pod so entra no filtro se tivermos o nome do app -
           # no fallback (sem label "app:"), fica sem essa parte, so

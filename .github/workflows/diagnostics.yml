@@ -50,17 +50,12 @@ jobs:
           echo "      CONSULTA DE CUSTOS EM TEMPO REAL — GCP FINOPS      "
           echo "========================================================="
 
-          echo "--- 1. NOTIFICAÇÕES DE ORÇAMENTO (PUB/SUB) ---"
-          MESSAGES=$(gcloud pubsub subscriptions pull budget-alerts-failsafe-pull --limit=10 --format=json 2>/dev/null || true)
-          if [ -n "$MESSAGES" ] && [ "$MESSAGES" != "[]" ]; then
-            echo "$MESSAGES" | jq -r '
-              .[]?.message.data
-              | @base64d | fromjson
-              | "💰 Gasto Atual: R$ \(.costAmount // 0) / Teto: R$ \(.budgetAmount // 250) (Proporção: \(((.costAmount // 0) / (.budgetAmount // 250) * 100) | round)%) - Período a partir de: \(.costIntervalStart)"
-            '
-          else
-            echo "ℹ️ Nenhuma nova notificação na fila do Pub/Sub no momento."
-          fi
+          echo "--- 1. STATUS DA SUBSCRIPTION DE ORÇAMENTO (SOMENTE LEITURA) ---"
+          # Nao executa 'pull' aqui para evitar ocultar mensagens do cost-failsafe.yml durante ack_deadline_seconds.
+          gcloud pubsub subscriptions describe budget-alerts-failsafe-pull \
+            --project="${{ secrets.GCP_PROJECT_ID }}" \
+            --format="yaml(name,topic,messageRetentionDuration,ackDeadlineSeconds)" 2>/dev/null \
+            || echo "ℹ️ Subscription de orçamento ausente (ambiente destruído)."
 
           echo ""
           echo "--- 2. EXPORTAÇÃO DE FATURAMENTO NO BIGQUERY ---"
@@ -107,25 +102,26 @@ jobs:
           kubectl get jobs -n apps -o wide || true
 
           echo "=== NODE POOLS LIST ==="
-          gcloud container node-pools list --cluster aiops-gke --zone us-central1-a
+          gcloud container node-pools list --project="${{ secrets.GCP_PROJECT_ID }}" --cluster aiops-gke --zone us-central1-a
 
           echo "=== GPU SPOT POOL STATUS ==="
-          gcloud container node-pools describe gpu-spot-pool --cluster aiops-gke --zone us-central1-a --format="yaml(status,statusMessage,conditions)" || true
+          gcloud container node-pools describe gpu-spot-pool --project="${{ secrets.GCP_PROJECT_ID }}" --cluster aiops-gke --zone us-central1-a --format="yaml(status,statusMessage,conditions)" || true
 
           echo "=== GKE RECENT OPERATIONS ==="
-          gcloud container operations list --filter="targetLink:clusters/aiops-gke" --sort-by=~startTime --limit=5 --format="yaml(name,operationType,status,statusMessage,detail)"
+          gcloud container operations list --project="${{ secrets.GCP_PROJECT_ID }}" --filter="targetLink:clusters/aiops-gke" --sort-by=~startTime --limit=5 --format="yaml(name,operationType,status,statusMessage,detail)"
 
           echo "=== GLOBAL GPU QUOTAS (GPUS_ALL_REGIONS) ==="
-          gcloud compute project-info describe --project ${{ secrets.GCP_PROJECT_ID }} --format="yaml(quotas)" | grep -B 1 -A 3 -i "gpu" || true
+          gcloud compute project-info describe --project="${{ secrets.GCP_PROJECT_ID }}" --format="yaml(quotas)" | grep -B 1 -A 3 -i "gpu" || true
 
           echo "=== GPU QUOTAS IN US-CENTRAL1 ==="
-          gcloud compute regions describe us-central1 --format="yaml(quotas)" | grep -B 1 -A 3 -i "gpu" || true
+          gcloud compute regions describe us-central1 --project="${{ secrets.GCP_PROJECT_ID }}" --format="yaml(quotas)" | grep -B 1 -A 3 -i "gpu" || true
 
       - name: Expandir Node Pool Autoscaling (max_node_count = 4)
         if: github.event.inputs.action == 'expand_nodes'
         run: |
           echo "🚀 Atualizando autoscaling de spot-node-pool para min=1, max=4..."
           gcloud container node-pools update spot-node-pool \
+            --project="${{ secrets.GCP_PROJECT_ID }}" \
             --cluster aiops-gke \
             --zone us-central1-a \
             --enable-autoscaling \
@@ -141,7 +137,7 @@ jobs:
         if: github.event.inputs.action == 'cleanup_gpu_pool'
         run: |
           echo "🧹 Excluindo gpu-spot-pool com erro no cluster..."
-          gcloud container node-pools delete gpu-spot-pool --cluster aiops-gke --zone us-central1-a --quiet || true
+          gcloud container node-pools delete gpu-spot-pool --project="${{ secrets.GCP_PROJECT_ID }}" --cluster aiops-gke --zone us-central1-a --quiet || true
           echo "✅ gpu-spot-pool removido do cluster GKE com sucesso."
 
       - name: Deploy Ollama com Aceleração de GPU NVIDIA

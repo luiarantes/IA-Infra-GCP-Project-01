@@ -42,9 +42,19 @@ env:
   CLUSTER_LOCATION: us-central1-a
   GCP_PROJECT: ${{ secrets.GCP_PROJECT_ID }}
 
+concurrency:
+  group: agent-pr-creator-${{ github.event.inputs.issue_number || github.event.issue.number || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   propose-fix:
-    if: github.event_name == 'workflow_dispatch' || (contains(github.event.issue.labels.*.name, 'agent-finding') && !contains(github.event.issue.labels.*.name, 'env:local'))
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        (github.event.action == 'opened' || github.event.label.name == 'agent-finding') &&
+        contains(github.event.issue.labels.*.name, 'agent-finding') &&
+        !contains(github.event.issue.labels.*.name, 'env:local')
+      )
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

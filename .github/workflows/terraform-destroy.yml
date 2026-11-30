@@ -15,6 +15,10 @@ permissions:
   id-token: write
   actions: write
 
+concurrency:
+  group: terraform-gcp-test
+  cancel-in-progress: false
+
 env:
   TF_WORKING_DIR: infra/environments/test
   TF_VAR_project_id: ${{ secrets.GCP_PROJECT_ID }}
@@ -56,6 +60,21 @@ jobs:
           terraform init \
             -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
             -backend-config="prefix=environments/test"
+
+      - name: Remover Services LoadBalancer antes do Destroy (evita regras orfas na VPC)
+        continue-on-error: true
+        run: |
+          if gcloud container clusters get-credentials "${TF_VAR_cluster_name}" \
+            --zone us-central1-a \
+            --project "${TF_VAR_project_id}" >/dev/null 2>&1; then
+            echo "🧹 Removendo Services LoadBalancer para liberar forwarding-rules/firewalls k8s-fw-*..."
+            kubectl get svc -A -o json \
+              | jq -r '.items[] | select(.spec.type=="LoadBalancer") | "\(.metadata.namespace) \(.metadata.name)"' \
+              | while read -r ns svc; do
+                  [ -n "$svc" ] && kubectl delete svc "$svc" -n "$ns" --ignore-not-found --timeout=90s || true
+                done
+            sleep 20
+          fi
 
       - name: Terraform Destroy
         working-directory: ${{ env.TF_WORKING_DIR }}
