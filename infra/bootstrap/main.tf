@@ -80,6 +80,7 @@ resource "google_project_iam_member" "github_actions_roles" {
     "roles/container.admin",
     "roles/compute.networkAdmin",
     "roles/compute.securityAdmin", # firewall rules ficam de fora do networkAdmin de proposito
+    "roles/compute.storageAdmin",  # listar/auditar/limpar discos persistentes (PVCs) no FinOps e teardown
     "roles/artifactregistry.admin",
     "roles/storage.admin",
     "roles/iam.serviceAccountUser",
