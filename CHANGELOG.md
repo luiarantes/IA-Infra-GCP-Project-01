@@ -7,6 +7,8 @@ e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-11-30
+
 ### Security
 - **agents**: Bloqueio completo de aliases de Secrets (`sec`, `secret`, `secrets` em listas/subrecursos) e flags perigosas ou curtas concatenadas (`--server`, `-s`, `--kubeconfig`, `--token`, `--context`, `-f`/`-k`, `--follow`) no `kubectl_inspect`; bloqueio de leitura de arquivos sensíveis e gabarito (`.git`, `notas-privadas`, `.ground-truth`, `.env*`, `*.tfstate*`, `*.tfvars`, chaves JSON e arquivos internos) no `read_file`; restrição de `apply_patch` a arquivos `.yaml`/`.yml`/`.json` existentes com proteção explícita contra edição de `apps/sample-app/` e `observability/podmonitoring.yaml`; validação estrita de nome de branch (`^agent-fix/[a-zA-Z0-9._-]+$`) e detecção explícita de falhas de push/PR no `create_git_pr`.
 - **terraform**: Redução do escopo IAM de `microservices-ksa` e `buscacep-ksa` de nível de projeto para bindings granulares por recurso (`google_pubsub_topic_iam_member` / `google_pubsub_subscription_iam_member`).
