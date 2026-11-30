@@ -157,9 +157,13 @@ async def work(request: Request):
                 raise HTTPException(status_code=422, detail="Payload deve ser um objeto JSON")
             payload = parsed
 
-    client: httpx.AsyncClient = request.app.state.http_client
+    shared_client: httpx.AsyncClient | None = getattr(request.app.state, "http_client", None)
     try:
-        response = await client.post(f"{SERVICE_API_URL}/work", json=payload, timeout=5.0)
+        if shared_client is not None:
+            response = await shared_client.post(f"{SERVICE_API_URL}/work", json=payload, timeout=5.0)
+        else:
+            async with httpx.AsyncClient(timeout=5.0) as fallback_client:
+                response = await fallback_client.post(f"{SERVICE_API_URL}/work", json=payload)
     except httpx.HTTPError as exc:
         logger.error("falha ao chamar service-api: %s", exc)
         raise HTTPException(status_code=502, detail="service-api indisponivel") from exc
@@ -184,9 +188,13 @@ async def get_cep(cep: str, request: Request):
     span = trace.get_current_span()
     trace_id = format(span.get_span_context().trace_id, "032x")
 
-    client: httpx.AsyncClient = request.app.state.http_client
+    shared_client: httpx.AsyncClient | None = getattr(request.app.state, "http_client", None)
     try:
-        response = await client.get(f"{BUSCACEP_API_URL}/api/cep/{cep}", timeout=10.0)
+        if shared_client is not None:
+            response = await shared_client.get(f"{BUSCACEP_API_URL}/api/cep/{cep}", timeout=10.0)
+        else:
+            async with httpx.AsyncClient(timeout=10.0) as fallback_client:
+                response = await fallback_client.get(f"{BUSCACEP_API_URL}/api/cep/{cep}")
     except httpx.HTTPError as exc:
         logger.error("falha ao chamar buscacep-api: %s", exc)
         raise HTTPException(status_code=502, detail="buscacep-api indisponivel") from exc

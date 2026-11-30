@@ -2,7 +2,6 @@ import json
 import logging
 import os
 import threading
-import time
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -100,11 +99,23 @@ if PYROSCOPE_SERVER_ADDRESS:
 
 RequestsInstrumentor().instrument()
 
-_http_session = requests.Session()
+_thread_local = threading.local()
+_sessions_lock = threading.Lock()
+_sessions: list[requests.Session] = []
 _subscriber_started = threading.Event()
 _subscriber_failed = threading.Event()
 _shutdown_requested = threading.Event()
 _streaming_pull_future: Any = None
+
+
+def _get_thread_session() -> requests.Session:
+    session: requests.Session | None = getattr(_thread_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _thread_local.session = session
+        with _sessions_lock:
+            _sessions.append(session)
+    return session
 
 
 def handle_message(message: Any) -> None:
@@ -117,7 +128,7 @@ def handle_message(message: Any) -> None:
             request_id = body.get("request_id")
             logger.info("mensagem recebida: %s", request_id)
 
-            response = _http_session.post(
+            response = _get_thread_session().post(
                 f"{SERVICE_DOWNSTREAM_URL}/process",
                 json=body,
                 timeout=5,
@@ -135,45 +146,51 @@ def _iniciar_subscriber() -> None:
     global _streaming_pull_future
     from google.api_core.exceptions import AlreadyExists
 
-    subscriber = SubscriberClient()
-    subscription_path = subscriber.subscription_path(PROJECT_ID, PUBSUB_SUBSCRIPTION)
-
-    if PUBSUB_EMULATOR_HOST:
-        publisher = PublisherClient()
-        topic_path = publisher.topic_path(PROJECT_ID, PUBSUB_TOPIC)
-        for tentativa in range(1, 15):
-            if _shutdown_requested.is_set():
-                return
-            try:
-                try:
-                    publisher.create_topic(request={"name": topic_path})
-                except AlreadyExists:
-                    pass
-                try:
-                    subscriber.create_subscription(request={"name": subscription_path, "topic": topic_path})
-                except AlreadyExists:
-                    pass
-                break
-            except Exception as exc:
-                logger.warning("Tentativa %d/15 conectando ao emulador Pub/Sub: %s", tentativa, exc)
-                time.sleep(2)
-
-    streaming_pull_future = subscriber.subscribe(subscription_path, callback=handle_message)
-    _streaming_pull_future = streaming_pull_future
-    _subscriber_started.set()
-    logger.info("subscriber iniciado em %s", subscription_path)
+    subscriber: SubscriberClient | None = None
+    streaming_pull_future: Any = None
     try:
+        subscriber = SubscriberClient()
+        subscription_path = subscriber.subscription_path(PROJECT_ID, PUBSUB_SUBSCRIPTION)
+
+        if PUBSUB_EMULATOR_HOST:
+            publisher = PublisherClient()
+            topic_path = publisher.topic_path(PROJECT_ID, PUBSUB_TOPIC)
+            for tentativa in range(1, 16):
+                if _shutdown_requested.is_set():
+                    return
+                try:
+                    try:
+                        publisher.create_topic(request={"name": topic_path})
+                    except AlreadyExists:
+                        pass
+                    try:
+                        subscriber.create_subscription(request={"name": subscription_path, "topic": topic_path})
+                    except AlreadyExists:
+                        pass
+                    break
+                except Exception as exc:
+                    logger.warning("Tentativa %d/15 conectando ao emulador Pub/Sub: %s", tentativa, exc)
+                    _shutdown_requested.wait(2.0)
+            else:
+                raise RuntimeError("Emulador Pub/Sub indisponível após 15 tentativas.")
+
+        streaming_pull_future = subscriber.subscribe(subscription_path, callback=handle_message)
+        _streaming_pull_future = streaming_pull_future
+        _subscriber_started.set()
+        logger.info("subscriber iniciado em %s", subscription_path)
         streaming_pull_future.result()
     except Exception:
         if _shutdown_requested.is_set():
             logger.info("streaming pull encerrado de forma limpa durante shutdown")
         else:
-            logger.exception("streaming pull encerrado inesperadamente; marcando worker como nao saudavel")
+            logger.exception("subscriber encerrado inesperadamente; marcando worker como nao saudavel")
             _subscriber_failed.set()
     finally:
         _subscriber_started.clear()
-        streaming_pull_future.cancel()
-        subscriber.close()
+        if streaming_pull_future is not None:
+            streaming_pull_future.cancel()
+        if subscriber is not None:
+            subscriber.close()
 
 
 @asynccontextmanager
@@ -187,7 +204,10 @@ async def lifespan(_application: FastAPI):
         _subscriber_started.clear()
         if _streaming_pull_future is not None:
             _streaming_pull_future.cancel()
-        _http_session.close()
+        with _sessions_lock:
+            for session in _sessions:
+                session.close()
+            _sessions.clear()
         provider.shutdown()
         if logger_provider is not None:
             logger_provider.shutdown()
