@@ -12,7 +12,6 @@ rules:
   - apiGroups: [""]
     resources:
       - nodes
-      - nodes/proxy
       - services
       - endpoints
       - pods
@@ -57,8 +56,21 @@ data:
           scrape_configs:
             - job_name: 'buscacep-api'
               scrape_interval: 5s
-              static_configs:
-                - targets: ['buscacep-api.apps:80']
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names: ['apps']
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_label_app]
+                  action: keep
+                  regex: buscacep-api
+                - source_labels: [__meta_kubernetes_pod_ip]
+                  target_label: __address__
+                  replacement: '${1}:8000'
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
 
             - job_name: 'otel-collector'
               scrape_interval: 10s

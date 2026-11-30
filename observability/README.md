@@ -91,4 +91,4 @@ A plataforma utiliza uma arquitetura de observabilidade **100% agnóstica de for
 * **BuscaCEP Web/API**: `http://localhost:8000`
 
 ### Ambiente GCP GKE
-Por segurança, OpenObserve, Grafana e Pyroscope operam como `type: ClusterIP` no namespace `observability`, sem exposição direta à Internet. O acesso é realizado via `kubectl port-forward` autenticado, com credenciais armazenadas nos Kubernetes Secrets `openobserve-credentials` e `grafana-credentials`.
+OpenObserve, Grafana OSS e Pyroscope são provisionados como `type: LoadBalancer` no namespace `observability`, com endpoints exibidos ao final do workflow `deploy-observability.yml` e autenticação protegida via Kubernetes Secrets (`openobserve-credentials` e `grafana-credentials`).

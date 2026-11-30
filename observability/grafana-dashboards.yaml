@@ -164,8 +164,49 @@ data:
           ]
         },
         {
+          "datasource": { "type": "prometheus", "uid": "openobserve" },
+          "fieldConfig": {
+            "defaults": {
+              "color": { "mode": "palette-classic" },
+              "custom": {
+                "axisBorderShow": false,
+                "axisCenteredZero": false,
+                "axisColorMode": "text",
+                "axisLabel": "Latência p95 (s)",
+                "drawStyle": "line",
+                "fillOpacity": 15,
+                "lineInterpolation": "smooth",
+                "lineWidth": 2,
+                "pointSize": 5,
+                "showPoints": "auto",
+                "spanNulls": false
+              },
+              "unit": "s"
+            },
+            "overrides": []
+          },
+          "gridPos": { "h": 7, "w": 24, "x": 0, "y": 9 },
+          "id": 8,
+          "options": {
+            "legend": { "calcs": ["mean", "max"], "displayMode": "table", "placement": "bottom" },
+            "tooltip": { "mode": "multi", "sort": "desc" }
+          },
+          "title": "Latência HTTP p95 por Microsserviço (Duration — Beyla eBPF / OpenObserve)",
+          "type": "timeseries",
+          "targets": [
+            {
+              "datasource": { "type": "prometheus", "uid": "openobserve" },
+              "editorMode": "code",
+              "expr": "histogram_quantile(0.95, sum by (le, service_name) (rate(http_server_request_duration_seconds_bucket{service_name=~\"$service\"}[5m])))",
+              "legendFormat": "{{service_name}} (p95)",
+              "range": true,
+              "refId": "A"
+            }
+          ]
+        },
+        {
           "collapsed": false,
-          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 9 },
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 16 },
           "id": 101,
           "title": "📡 Pipeline do OpenTelemetry Collector (Ingestão Fan-Out)",
           "type": "row"
@@ -192,7 +233,7 @@ data:
             },
             "overrides": []
           },
-          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 10 },
+          "gridPos": { "h": 7, "w": 12, "x": 0, "y": 17 },
           "id": 4,
           "options": {
             "legend": { "calcs": ["lastNotNull"], "displayMode": "table", "placement": "bottom" },
@@ -241,7 +282,7 @@ data:
             },
             "overrides": []
           },
-          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 10 },
+          "gridPos": { "h": 7, "w": 12, "x": 12, "y": 17 },
           "id": 5,
           "options": {
             "legend": { "calcs": ["lastNotNull"], "displayMode": "table", "placement": "bottom" },
@@ -270,14 +311,14 @@ data:
         },
         {
           "collapsed": false,
-          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 17 },
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 24 },
           "id": 102,
           "title": "🔍 Logs ao Vivo com Correlacionamento de Traces (Loki ➔ Tempo)",
           "type": "row"
         },
         {
           "datasource": { "type": "loki", "uid": "loki" },
-          "gridPos": { "h": 12, "w": 24, "x": 0, "y": 18 },
+          "gridPos": { "h": 12, "w": 24, "x": 0, "y": 25 },
           "id": 6,
           "options": {
             "dedupStrategy": "none",
@@ -302,14 +343,14 @@ data:
         },
         {
           "collapsed": false,
-          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 30 },
+          "gridPos": { "h": 1, "w": 24, "x": 0, "y": 37 },
           "id": 103,
           "title": "🕸️ Rastreamento Distribuído no Grafana Tempo (APM & Spans)",
           "type": "row"
         },
         {
           "datasource": { "type": "tempo", "uid": "tempo" },
-          "gridPos": { "h": 10, "w": 24, "x": 0, "y": 31 },
+          "gridPos": { "h": 10, "w": 24, "x": 0, "y": 38 },
           "id": 7,
           "options": {},
           "title": "Pesquisa de Traces Recentes (Tempo)",
@@ -417,7 +458,7 @@ data:
             {
               "datasource": { "type": "loki", "uid": "loki" },
               "editorMode": "code",
-              "expr": "sum(count_over_time({service_name=\"buscacep-api\"} |~ \"(?i)cep\" [$__range]))",
+              "expr": "sum(count_over_time({service_name=\"buscacep-api\"} |= \"Consulta CEP realizada\" [$__range]))",
               "refId": "A"
             }
           ]

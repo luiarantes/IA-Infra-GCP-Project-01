@@ -26,13 +26,15 @@ data:
         url: http://tempo.observability:3200
         jsonData:
           httpMethod: GET
-          tracesToLogs:
+          tracesToLogsV2:
             datasourceUid: loki
             filterByTraceID: true
             filterBySpanID: false
             spanStartTimeShift: "-5m"
             spanEndTimeShift: "5m"
-            tags: ["service.name"]
+            tags:
+              - key: "service.name"
+                value: "service_name"
           serviceMap:
             datasourceUid: openobserve
           nodeGraph:
@@ -138,7 +140,7 @@ metadata:
   labels:
     app: grafana
 spec:
-  type: ClusterIP
+  type: LoadBalancer
   selector:
     app: grafana
   ports:

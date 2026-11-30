@@ -36,7 +36,7 @@ spec:
             - name: OLLAMA_HOST
               value: "0.0.0.0"
             - name: OLLAMA_ORIGINS
-              value: "*"
+              value: "http://localhost:11434"
             - name: OLLAMA_MODELS
               value: "/root/.ollama/models"
           ports:
