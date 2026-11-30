@@ -58,7 +58,8 @@ jobs:
           echo "🔐 Provisionando credenciais dinâmicas do OpenObserve e Grafana no namespace observability..."
           if ! kubectl get secret openobserve-credentials -n observability >/dev/null 2>&1; then
             OO_EMAIL="${OPENOBSERVE_ROOT_EMAIL:-admin@example.com}"
-            OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-$(openssl rand -hex 16)}"
+            # Prefixo garante complexidade exigida pelo OpenObserve (maiuscula, minuscula, digito e simbolo) + 128 bits de entropia
+            OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-Aa1#$(openssl rand -hex 16)}"
             OO_AUTH="Basic $(printf '%s:%s' "${OO_EMAIL}" "${OO_PASS}" | base64 | tr -d '\n')"
             kubectl create secret generic openobserve-credentials \
               --namespace=observability \

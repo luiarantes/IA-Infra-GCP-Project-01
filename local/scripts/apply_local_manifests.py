@@ -41,7 +41,7 @@ def main():
     ).returncode == 0
     if not oo_exists:
         oo_email = os.getenv("OPENOBSERVE_ROOT_EMAIL", "admin@example.com")
-        oo_pass = os.getenv("OPENOBSERVE_ROOT_PASSWORD") or secrets.token_hex(12)
+        oo_pass = os.getenv("OPENOBSERVE_ROOT_PASSWORD") or f"Aa1#{secrets.token_hex(12)}"
         oo_auth = "Basic " + base64.b64encode(f"{oo_email}:{oo_pass}".encode()).decode("utf-8")
         oo_secret_yaml = f"""apiVersion: v1
 kind: Secret

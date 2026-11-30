@@ -42,7 +42,8 @@ provision_workloads() {
     echo "🔐 Provisionando credenciais dinâmicas de observabilidade no namespace observability..."
     if ! kubectl get secret openobserve-credentials -n observability >/dev/null 2>&1; then
         OO_EMAIL="${OPENOBSERVE_ROOT_EMAIL:-admin@example.com}"
-        OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-$(openssl rand -hex 12)}"
+        # Prefixo garante complexidade exigida pelo OpenObserve (maiuscula, minuscula, digito e simbolo) + 96 bits de entropia
+        OO_PASS="${OPENOBSERVE_ROOT_PASSWORD:-Aa1#$(openssl rand -hex 12)}"
         OO_AUTH="Basic $(printf '%s:%s' "${OO_EMAIL}" "${OO_PASS}" | base64 | tr -d '\n')"
         kubectl create secret generic openobserve-credentials \
             --namespace=observability \
